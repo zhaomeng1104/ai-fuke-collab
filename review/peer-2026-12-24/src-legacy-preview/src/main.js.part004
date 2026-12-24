@@ -1,0 +1,557 @@
+fp of refPathsDirect) {
+          if (isCancelled && isCancelled()) throw new Error('已取消');
+          imageUrls.push(await zzai.uploadFile(base, key, fp));
+        }
+      }
+    } catch (e) {
+      jobState.markNotSubmitted(task, 'direct', e, saveStrict);
+      throw e;
+    }
+    // ② 提交（buildVideoBody 会按模型校验时长/素材/分辨率映射，不合格直接拦截）
+    report(15, '提交生成', `正在向 zzai 提交（${task.model} · ${task.sourceDuration} 秒 · ${task.quality}）…`);
+    let sub;
+    try {
+      sub = await zzai.submitVideo(base, key, {
+        modelKey,
+        prompt: kd.prompt || task.script || '',
+        imageUrls,
+        seconds: task.sourceDuration,
+        resolution: task.quality,
+        ratio: task.ratio || '9:16',
+        maxCost: task.maxCost,
+      });
+      taskId = sub.taskId;
+    } catch (e) {
+      const cls = jobState.classifySubmitError(e);
+      if (cls === 'rejected') {
+        jobState.markRejected(task, 'direct', e, saveStrict);
+      } else {
+        jobState.markUnknown(task, 'direct', e, saveStrict);
+        e.submitAmbiguous = true;
+        e.message = String(e.message || e) + '（提交结果未知：请求可能已到 zzai 建了任务并扣费，已记入台账。先去 zzai 后台核对，确认没有后在任务详情点「已核对后台无此任务，允许重提」再重试）';
+      }
+      throw e;
+    }
+    task.zzaiTaskId = taskId;
+    task.zzaiTaskMeta = { modelKey, seconds: task.sourceDuration };
+    /* 回执验参考（与 pipeline 同口径）：submitVideo 新返回的
+       receipt/verification 必须消费——参考被平台丢弃时先存档任务号
+       再停下标 blocked，同参数不重提、不轮询出片冒充复刻；
+       改参数后指纹变化，台账才允许新尝试。 */
+    if (sub && sub.receipt) task.zzaiReceipt = sub.receipt;
+    if (sub && sub.verification) {
+      task.zzaiRefCheck = sub.verification;
+      if (sub.verification.dropped && sub.verification.dropped.length) {
+        task.zzaiRefDropped = sub.verification.note;
+      }
+    }
+    jobState.markSubmitted(task, 'direct', taskId, '', saveStrict); // 提交后立刻存档
+    if (task.zzaiRefDropped) {
+      jobState.markBlocked(task, 'direct', task.zzaiRefDropped, saveStrict);
+      const e = new Error(task.zzaiRefDropped);
+      e.jobBlocked = true;
+      throw e;
+    }
+    report(30, '等待生成', '已提交，平台正在生成（task_id：' + taskId + '）'
+      + (sub && sub.verification ? '；' + sub.verification.note : '') + '…');
+  }
+  // ③ 轮询（Seedance 新接口认 completed，Wan/MiniMax 旧接口认 SUCCESS）
+  let result;
+  try {
+    result = await zzai.pollVideo(base, key, taskId, modelKey, (status, prog) => {
+      report(30 + Math.round((prog || 0) * 0.6), '生成中', '平台状态：' + status + (prog !== undefined && prog !== null ? '（' + prog + '%）' : ''));
+    }, isCancelled, 3600000);
+  } catch (e) {
+    if (e && e.terminalFailure) { task.zzaiTaskId = ''; task.zzaiTaskMeta = null;
+      delete task.zzaiReceipt; delete task.zzaiRefCheck; delete task.zzaiRefDropped;
+      jobState.markTerminalFailure(task, 'direct', e, saveStrict);
+    }
+    else jobState.markPolling(task, 'direct', saveStrict);
+    throw e; // 超时/网络：保留任务号恢复轮询
+  }
+  jobState.markDownloading(task, 'direct', saveStrict);
+  // ④ 下载成片到输出文件夹
+  report(92, '下载成片', '生成完成，正在下载成片…');
+  const chk = store.ensureOutputDir();
+  if (!chk.ok) throw new Error('成片文件夹不可用（' + (chk.error || '不可写') + '），请重新选一个文件夹');
+  const safeName = (task.name || '生成视频').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || '生成视频';
+  const finalPath = path.join(chk.dir, `${safeName}_${task.id.slice(-6)}.mp4`);
+  const dlInfo = {};
+  await zzai.downloadFile(result.url, finalPath, { downloadInfo: dlInfo });
+  task.downloadInfo = dlInfo;
+  media.applyPostProcessState(task, { rawSaved: true, skipped: true, reason: 'raw-saved' });
+  if (!segFileReady(finalPath)) {
+    try { fs.unlinkSync(finalPath); } catch { /* ignore */ }
+    throw new Error('成片下载下来是空文件，任务号已保留，点重试只重新下载、不重新生成');
+  }
+  const info = await media.probeVideo(finalPath);
+  /* 实扣写总价：生成实扣 + 编导费（显式字段），与 estCost/资金明细
+     同口径；生成实扣单列 genSpent。无实扣金额时不编造 spent。 */
+  if (result.cost !== null && result.cost !== undefined) {
+    const fee = totalWithExtraFee(task, Number(result.cost), true);
+    task.genSpent = Number(result.cost);
+    task.extraFeeEst = fee.extraFee || undefined;
+    task.spent = fee.total;
+    if (task.estCost === null || task.estCost === undefined) task.estCost = fee.total;
+  } else {
+    task.spent = null;
+  }
+  jobState.markSucceeded(task, 'direct', result.cost, saveStrict);
+  return { finalPath, duration: info.duration, fellBack: !!chk.fellBack };
+}
+
+
+// ---------- 去水印 / 去字幕：本机逐帧检测文字区域并邻域修复（不模糊、不裁切） ----------
+async function runLocalToolTask(task, isCancelled) {
+  if (!(await media.ffmpegExists())) throw new Error('本机 ffmpeg 不可用：客户端自带的 ffmpeg.exe 缺失，请重新下载安装客户端');
+  const mode = task.kind === 'wm' ? 'watermark' : 'subtitle';
+  const label = task.kind === 'wm' ? '去水印' : '去字幕';
+  const report = (progress, stage, note) => {
+    task.progress = progress; task.stage = stage; task.stageNote = note;
+    setTaskbarProgress(progress);
+    setTrayStatus('running', label + '中 ' + progress + '%');
+    send('task:progress', { id: task.id, progress, stage, note });
+  };
+  const chk = store.ensureOutputDir();
+  if (!chk.ok) throw new Error('成片文件夹不可用（' + (chk.error || '不可写') + '），请重新选一个文件夹');
+  const safeName = (task.sourceName || label).replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || label;
+  const finalPath = path.join(chk.dir, safeName + '_' + label + '_' + task.id.slice(-6) + '.mp4');
+  report(5, label + '中', '正在逐帧检测' + (mode === 'watermark' ? '角标水印' : '字幕文字') + '并修复背景（本机处理，不花钱；复杂纹理可能有轻微涂抹）…');
+  const r = await media.removeTextInpaint(task.files.video, finalPath, {
+    mode,
+    isCancelled,
+    onProgress: (p) => report(5 + Math.round(p * 0.9), label + '中', '本机修复中 ' + Math.round(p) + '%（不模糊遮盖、不裁切画面）…'),
+  });
+  if (isCancelled && isCancelled()) throw new Error('已取消');
+  if (r && r.skipped) {
+    // 没检测到/无引擎：原文件另存真无损，状态 skipped 明示，
+    // 绝不把复制原文件标成 postProcessed（M6）
+    await fs.promises.copyFile(task.files.video, finalPath);
+    media.applyPostProcessState(task, { rawSaved: true, skipped: true, reason: r.reason || 'skipped' });
+    task.stageNote = label + (r.reason === 'no-detector'
+      ? '未处理（本机无文字检测/修复引擎），已保留原文件原画质（skipped，未冒充后处理完成）'
+      : '未检测到' + (mode === 'watermark' ? '水印' : '字幕') + '，已保留原文件原画质不重编码（skipped）');
+  } else {
+    const qc = await qualityCheck.compareQuality(task.files.video, finalPath, { excludeTextBands: true });
+    task.qualityCheck = qc;
+    if (qc.level === 'bad') {
+      await fs.promises.copyFile(task.files.video, finalPath); // QC回滚原文件，状态 skipped
+      media.applyPostProcessState(task, { rawSaved: true, skipped: true, reason: 'qc-rollback' });
+      task.stageNote = qc.note;
+    } else {
+      media.applyPostProcessState(task, { rawSaved: true, postProcessed: true, skipped: false, reason: 'manual-post-processed' });
+      task.stageNote = label + '完成（本机修复）。全图 SSIM 对局部文字残留不敏感，请放大检查原文字位置有无涂抹痕/残边，复杂纹理可能不无痕。';
+      task.postProcessedPath = finalPath;
+    }
+  }
+  const info = await media.probeVideo(finalPath);
+  task.spent = 0;
+  task.estCost = 0;
+  return { finalPath, duration: info.duration, fellBack: !!chk.fellBack, note: task.stageNote || '' };
+}
+
+// ---------- 画质提升：本机 ffmpeg 依次执行（一次只跑一个任务） ----------
+let enhQueueRunning = false;
+let enhCancel = false;
+async function runEnhanceQueue() {
+  if (enhQueueRunning) return;
+  enhQueueRunning = true; enhCancel = false;
+  try {
+    for (;;) {
+      const t = store.tasks.find((x) => x.kind === 'enh' && x.status === 'waiting');
+      if (!t || enhCancel) break;
+      if (runningTasks.size >= taskConcurrencyLimit()) {
+        /* 满并发入队等空位：只 break 会成孤儿 waiting（没人再调
+           runEnhanceQueue），入 taskQueue 后任一任务完成 drain
+           按 kind 分发回 runEnhanceQueue。 */
+        enqueueTask(t.id);
+        break;
+      }
+      t.status = 'running'; t.progress = 1; t.failReason = ''; t.startedAt = Date.now();
+      store.saveTasks(); send('task:changed', publicTask(t));
+      let cancelled = false;
+      runningTasks.set(t.id, { cancel() { cancelled = true; enhCancel = true; } });
+      try {
+        const kd = t.kindData || {};
+        const chk = store.ensureOutputDir();
+        if (!chk.ok) throw new Error('成片文件夹不可用：' + (chk.error || '不可写'));
+        const safeName = (t.sourceName || '提升').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || '提升';
+        const outPath = path.join(chk.dir, safeName + '_' + (kd.targetRes || '1080P') + '_' + t.id.slice(-6) + '.mp4');
+        const aiMode = kd.mode === 'ai';
+        t.progress = 5; t.stage = '提升中';
+        t.stageNote = (aiMode ? '本地AI超分 Real-ESRGAN（免费，需独显）到 ' : '本机快速放大（降噪+锐化）到 ') + (kd.targetRes || '1080P') + ' · ' + (kd.fps || 30) + 'fps…';
+        setTaskbarProgress(5); // N-05
+        setTrayStatus('running', '画质提升中'); // N-05
+        send('task:progress', { id: t.id, progress: 5, stage: t.stage, note: t.stageNote });
+        if (aiMode) {
+          await media.enhanceVideoAI(t.files.video, outPath, kd.targetRes || '1080P', kd.fps || 30, {
+            isCancelled: () => cancelled,
+            onProgress: (p, note) => { t.progress = p; t.stageNote = note; setTaskbarProgress(p); send('task:progress', { id: t.id, progress: p, stage: t.stage, note }); },
+          });
+        } else {
+          await media.enhanceVideo(t.files.video, outPath, kd.targetRes || '1080P', kd.fps || 30);
+        }
+        if (cancelled) throw new Error('已取消');
+        const info = await media.probeVideo(outPath);
+        t.outputPath = outPath; t.finalDuration = +info.duration.toFixed(1);
+        t.status = 'done'; t.progress = 100; t.stage = '已完成';
+        t.stageNote = ((kd.mode === 'ai' ? '本地AI超分 Real-ESRGAN（免费）' : '本机快速放大') + '（不降档）到 ') + info.width + '×' + info.height + '，保存到 ' + outPath;
+        setTaskbarProgress(null); // N-05：完成，清除任务栏进度
+        setTrayStatus('done', '已完成'); // N-05
+      } catch (err) {
+        t.status = 'failed'; t.failReason = err.message || String(err); t.stage = '失败';
+        setTaskbarProgress(null); // N-05
+        setTrayStatus('idle', '空闲'); // N-05
+      } finally { runningTasks.delete(t.id); drainTaskQueue(); }
+      store.saveTasks(); sendTaskChangedIfAlive(t);
+    }
+  } finally { enhQueueRunning = false; drainTaskQueue(); } // 完成/退出时重调：放行排队任务（含排队画质提升）
+}
+
+ipcMain.handle('submit-enhance', async (_e, items) => {
+  // 画质提升是本机 ffmpeg 免费做的，不调 zzai、不花钱，不用配 key
+  if (!(await media.ffmpegExists())) return { ok: false, error: '本机 ffmpeg 不可用：客户端自带的 ffmpeg.exe 缺失，请重新下载安装客户端' };
+  const valid = (Array.isArray(items) ? items : []).filter((it) => it && it.path && fs.existsSync(it.path)).slice(0, 50);
+  if (!valid.length) return { ok: false, error: '没有可提升的视频' };
+  const created = [];
+  for (const it of valid) {
+    const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const task = {
+      id, name: '画质提升 · ' + it.name, sourceName: it.name, sourceDuration: it.duration || 0,
+      mode: 'short', kind: 'enh', kindData: { targetRes: it.targetRes || '1080P', fps: it.fps || 30, mode: it.mode === 'ai' ? 'ai' : 'fast' },
+      model: '', modelKey: '', segments: null, segLines: [],
+      ratio: '9:16', quality: it.targetRes || '1080P', changes: {}, keepTexts: [], refs: {}, refNames: {},
+      confirmed: true, overrides: {}, estCost: null, spent: null, status: 'waiting', progress: 0,
+      failReason: '', segmentFiles: {}, needsRedo: [], outputPath: '', finalDuration: null,
+      createdAt: new Date().toLocaleString('zh-CN'),
+    };
+    task.files = { video: it.path };
+    store.tasks.unshift(task);
+    created.push(publicTask(task));
+  }
+  store.saveTasks();
+  /* 满并发入队等空位（完成时 drain 分发回 runEnhanceQueue），
+     不满直接跑队列；不等跑完，进度走事件。 */
+  if (runningTasks.size >= taskConcurrencyLimit()) created.forEach((t) => enqueueTask(t.id));
+  else runEnhanceQueue();
+  return { ok: true, tasks: created };
+});
+
+// ---------- 视频反推：本机实测（读信息 + 抽帧）+ ASR 转写对白 ----------
+// 反推结果四块内容按实测值拼：提示词（时长/比例/分辨率/产品）、内容架构、
+// 分镜（每帧的真实时间点）、对白（有声且已配 key 时调 mai-transcribe-2.5
+// 转写，时间轴用接口返回的段 start；无声/无 key/转写失败时 lines 留空，
+// linesNote 如实写原因，绝不编台词）。
+function buildRevResult(info, frames, kd, asr, shotData, analysis) {
+  const dur = info.duration || 0;
+  const prodImgs = (kd && Array.isArray(kd.prodImgs) && kd.prodImgs.length ? kd.prodImgs : (kd && kd.prodImg ? [kd.prodImg] : [])).filter(function (p) { return typeof p === 'string' && !!p; }).slice(0, 9);
+  const sd = Array.isArray(shotData) && shotData.length ? shotData : frames.map((f,i)=>({index:i+1,start:f.at,end:i+1<frames.length?frames[i+1].at:dur,desc:'',dialogue:''}));
+  const described = sd.filter(s=>s.desc).length;
+  const shotLines = sd.map(s=>'分镜 '+s.index+' · '+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s'+(s.desc?'：'+s.desc:'（未描述：配zzai key后整视频分析）')+(s.dialogue?' 台词：「'+s.dialogue+'」':''));
+  /* v7.15.33：提示词=逐段提示词包（每段≤15秒≤4镜自包含），不再把
+     全片镜表拼成一条塞进单次生成（100秒23镜塞15秒坏片根因）。 */
+  const pack = reverse.compilePromptPack({ info, kd: kd || {}, shots: sd, analysis: analysis || null });
+  const warning = described ? '' : '未做视觉分析（没配zzai key或分析失败）：只有切镜时间表，提示词不可直接生成，请配key重新反推。';
+  const structure = ((analysis && analysis.structure) ? String(analysis.structure) + '；' : '')
+    + '共 ' + dur.toFixed(1) + ' 秒，' + sd.length + ' 镜（' + described + ' 镜已描述），拆 ' + pack.segments.length + ' 段逐段生成。' + warning;
+  return { resultSchemaVersion: revguard.RESULT_SCHEMA_VERSION, prompt: pack.prompt, segments: pack.segments, segmentSeconds: pack.segments.map(sg => sg.duration), lock: pack.lock, structure,
+    shots: shotLines.join('\n'), lines: (asr && asr.lines) || '', linesNote: (asr && asr.note) || '',
+    frames, prodImgs, warning,
+    info: { duration: info.duration, width: info.width, height: info.height, hasAudio: info.hasAudio },
+    analyzedAt: new Date().toLocaleString('zh-CN') };
+}
+
+async function runReverseTask(id) {
+  const t = store.tasks.find((x) => x.id === id);
+  if (!t || t.status !== 'waiting') return;
+  if (runningTasks.size >= taskConcurrencyLimit()) { enqueueTask(id); return; }
+  t.status = 'running'; t.progress = 5; t.failReason = '';
+  store.saveTasks(); send('task:changed', publicTask(t));
+  setTaskbarProgress(5); // N-05
+  setTrayStatus('running', '视频反推中 5%'); // N-05
+  let cancelled = false;
+  runningTasks.set(t.id, { cancel() { cancelled = true; } });
+  try {
+    const dir = path.join(store.tasksDir, t.id, 'rev');
+    fs.mkdirSync(dir, { recursive: true });
+    t.progress = 20; send('task:progress', { id: t.id, progress: 20, stage: '反推中', note: '正在读视频信息、抽帧…' });
+    setTaskbarProgress(20); // N-05
+    setTrayStatus('running', '视频反推中 20%'); // N-05
+    // 反推后端硬校验：≤150MB/≤180秒，超限不调付费部分、提示切段
+    media.assertReverseInput({ sizeBytes: fs.statSync(t.files.video).size });
+    const preInfo = await media.probeVideo(t.files.video);
+    media.assertReverseInput({ durationSec: preInfo && preInfo.duration });
+    const { info, frames, shots: revShots, originalShotCount } = await media.reverseAnalyze(t.files.video, dir);
+    if (originalShotCount > media.REVERSE_MAX_SHOTS) {
+      media.assertReverseInput({ shotCount: originalShotCount });
+    }
+    if (cancelled) throw new Error('已取消');
+    if (!info.duration || info.duration <= 0) throw new Error('读不到视频时长（文件可能损坏或不是视频）');
+    const frameShots = frames.map((f) => ({ at: f.at, dataUrl: 'data:image/jpeg;base64,' + fs.readFileSync(f.path).toString('base64') }));
+    /* 总费用闸门：付费 ASR+整视频视觉调用前按真实时长估算上限，
+       明示在任务（estCost/revCostEstimate/进度）上；超限且未确认
+       （kindData.confirmCost）跳过付费部分、只做本机反推，不弹窗
+       打断正常流程（180 秒/60 镜封顶 ASR¥0.30+视觉¥0.30=¥0.60）。 */
+    const hasLocalAsr = !!localAsr.findLocalAsr();
+    const revEst = estimateReverseCost({
+      durationSec: info.duration, shotCount: (revShots || []).length,
+      hasAudio: info.hasAudio, hasKey: !!store.apiKey, localAsr: hasLocalAsr,
+      maxCost: (t.kindData && t.kindData.maxCost) || t.maxCost,
+    });
+    t.revCostEstimate = revEst;
+    t.estCost = revEst.total;
+    const paidAllowed = !revEst.overCap || !!(t.kindData && t.kindData.confirmCost);
+    t.progress = 35;
+    send('task:progress', { id: t.id, progress: 35, stage: '反推中',
+      note: revEst.note + (paidAllowed ? '，开始转写/整视频分析…' : '，已超限：跳过付费转写与整视频视觉，只做本机反推') });
+    store.saveTasks();
+    // F-02 对白转写：只在有声时做；无 key / 无声 / 转写失败都不编台词，
+    // linesNote 如实写原因。转写按音频时长计费（约 ¥0.10/分钟，见 zzai.js
+    // ASR_YUAN_PER_MIN），失败不影响反推其余三块内容。
+    let asr = null;
+    if (!info.hasAudio) {
+      asr = { lines: '', note: '视频无声，无对白可转写。' };
+    } else if (hasLocalAsr) {
+      /* v7.15.35 本地 ASR 按镜对齐：按分镜切音频逐镜转写（切点前重叠
+         0.25秒抓开口台词，切点重复归后镜去重），台词带镜起始时间进
+         assignDialogue 分配到分镜/逐段提示词；旧整段转写无时间戳，
+         台词进不了分镜。逐镜失败计数明示，不静默丢镜。 */
+      try {
+        const windows = reverse.planShotAudio(revShots || [], info.duration, 0.25);
+        if (!windows.length) throw new Error('没有分镜时间表，无法按镜转写');
+        const texts = [];
+        let shotFail = 0;
+        for (const w of windows) {
+          if (cancelled) throw new Error('已取消');
+          t.progress = 40 + Math.round((texts.length / windows.length) * 15);
+          send('task:progress', { id: t.id, progress: t.progress, stage: '反推中',
+            note: '本地按镜转写对白 ' + (texts.length + 1) + '/' + windows.length + ' 镜（免费）…' });
+          try {
+            const segAudio = path.join(dir, 'rev-asr-shot' + w.index + '.wav');
+            await media.extractAudioSegment(t.files.video, segAudio, w.cutStart, w.cutEnd);
+            const r = await localAsr.transcribeLocal(segAudio);
+            texts.push(r && r.lines ? String(r.lines).trim() : '');
+          } catch (e) { shotFail++; texts.push(''); }
+        }
+        const deduped = reverse.dedupeShotDialogue(texts);
+        const segs = windows.map((w, i) => ({ start: w.shotStart, text: deduped[i] })).filter((x) => x.text);
+        const mmss = (sec) => String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(Math.floor(sec % 60)).padStart(2, '0');
+        asr = segs.length
+          ? { lines: segs.map((x) => mmss(x.start) + '"' + x.text + '"').join('\n'), segments: segs,
+              note: '已本地按镜转写（SenseVoiceSmall，免费不用key）：' + windows.length + ' 镜中 ' + segs.length + ' 镜有台词，已按镜分配进逐段提示词'
+                + (shotFail ? '；' + shotFail + ' 镜转写失败已明示、该镜台词留空' : '') + '。' }
+          : { lines: '', note: '本地按镜转写返回空：未识别到对白' + (shotFail ? '（' + shotFail + '/' + windows.length + ' 镜转写失败）' : '') + '，请自行填写。' };
+      } catch (e) { asr = { lines: '', note: '本地按镜转写失败（' + (e.message || String(e)) + '），对白未分配，请自行填写。' }; }
+    } else if (!store.apiKey) {
+      asr = { lines: '', note: '本地转写模型未随包且未配置 API key，对白未转写。配 zzai key 可付费转写（约 ¥0.10/分钟），或自行填写。' };
+    } else if (!paidAllowed) {
+      asr = { lines: '', note: '付费转写已跳过：' + revEst.note + '，超过闸门未确认，未调用未扣费。请自行填写对白，或缩短视频后重新反推。' };
+    } else {
+      try {
+        t.progress = 55; send('task:progress', { id: t.id, progress: 55, stage: '反推中', note: '正在抽音频、转写对白…' });
+        setTaskbarProgress(55); // N-05
+        setTrayStatus('running', '视频反推中 55%'); // N-05
+        const audioPath = path.join(dir, 'rev-audio.wav');
+        await media.extractAudio(t.files.video, audioPath);
+        if (cancelled) throw new Error('已取消');
+        const base = (store.settings.baseUrl || zzai.DEFAULT_BASE).replace(/\/$/, '');
+        const r = await zzai.transcribeAudio(base, store.apiKey, audioPath, (t.kindData && t.kindData.lang) || '中文');
+        if (r.lines) {
+          const cost = r.billedSeconds != null ? '约 ¥' + ((r.billedSeconds / 60) * zzai.ASR_YUAN_PER_MIN).toFixed(2) : '费用以账单为准';
+          asr = { lines: r.lines, segments: r.segments || [], note: '已转写（' + r.model + '，计费时长 ' + (r.billedSeconds != null ? r.billedSeconds + ' 秒' : '未知') + '，' + cost + '）。' };
+        } else {
+          asr = { lines: '', note: '转写返回空：未识别到对白（视频可能只有音乐或无说话声），请自行填写。' };
+        }
+      } catch (e) {
+        asr = { lines: '', note: '语音转写失败（' + (e.message || String(e)) + '），请自行填写。' };
+      }
+    }
+    let shotData = (revShots||[]).map(s=>({...s,desc:'',dialogue:''}));
+    let analysis = null;
+    if (store.apiKey && shotData.length && paidAllowed) {
+      const base1=(store.settings.baseUrl||zzai.DEFAULT_BASE).replace(/\/$/,'');
+      try {
+        /* v7.15.33 整视频理解（探针实测通）：代理视频+本机切点表锚定，
+           一次结构化JSON；失败才回落逐帧结构化描述，不静默空壳。 */
+        t.progress = 70; send('task:progress', { id: t.id, progress: 70, stage: '反推中', note: '整视频分析中（约1-2分钟）…' });
+        const proxyPath = path.join(dir, 'rev-proxy.mp4');
+        await media.makeAnalysisProxy(t.files.video, proxyPath);
+        const r = await zzai.analyzeVideoWhole(base1, store.apiKey, proxyPath,
+          reverse.buildAnalysisPrompt(shotData, t.kindData || {}));
+        const parsed = reverse.parseAnalysis(r.content, shotData);
+        shotData = parsed.shotData; analysis = parsed.data;
+        if (parsed.missing) slog('反推整视频分析缺' + parsed.missing + '镜描述');
+      } catch (e) {
+        slog('整视频分析失败回落逐帧：' + (e.message || e));
+        for (const sh of shotData) {
+          try { const fr=frames.find(f=>f.shot===sh.index); if(fr){ const r=await zzai.describeFrame(base1,store.apiKey,fr.path); sh.desc=String((r&&r.description)||'').trim(); } } catch { /* 单镜失败留空明示 */ }
+        }
+      }
+    }
+    /* 对白对齐分镜（旧版dialogue恒空）：ASR segments/lines时间轴分配 */
+    const dlg = reverse.assignDialogue(shotData, asr);
+    shotData = dlg.shots;
+    if (dlg.unassigned) {
+      asr = { ...asr, note: ((asr && asr.note) || '') + '对白未按镜分配（转写无时间戳）：台词保留在对白栏，未进逐段提示词，请手动核对台词落点。' };
+    }
+    t.revResult = buildRevResult(info, frameShots, t.kindData || {}, asr, shotData, analysis);
+    t.revResult.dialogueAssigned = dlg.assigned;
+    t.revResult.dialogueUnassigned = !!dlg.unassigned;
+    t.revResult.costEstimate = revEst;
+    t.sourceDuration = info.duration;
+    t.status = 'done'; t.progress = 100; t.stage = '已完成';
+    t.stageNote = `反推完成：${info.duration.toFixed(1)} 秒 · ${info.width}×${info.height} · ${frameShots.length} 帧${asr && asr.lines ? ' · 对白已转写' : ' · 对白未转写'}；${revEst.note}${paidAllowed ? '' : '；超限已跳过付费 ASR/整视频视觉，未扣费'}`;
+    setTaskbarProgress(null); // N-05：完成，清除任务栏进度
+    setTrayStatus('done', '已完成'); // N-05
+  } catch (err) {
+    t.status = 'failed'; t.failReason = err.message || String(err); t.stage = '失败';
+    setTaskbarProgress(null); // N-05
+    setTrayStatus('idle', '空闲'); // N-05
+  } finally { runningTasks.delete(t.id); drainTaskQueue(); }
+  store.saveTasks(); sendTaskChangedIfAlive(t);
+}
+
+ipcMain.handle('submit-reverse', async (_e, payload) => {
+  // 视频反推：本机读信息 + 抽帧；有声且已配 key 时调 ASR 转写对白
+  // （约 ¥0.10/分钟音频），无声/无 key 时不调、不花钱
+  if (!isPlainObj(payload)) return { ok: false, error: '反推参数格式不对' };
+  const revMkErr = unknownModelError(payload.modelKey);
+  if (revMkErr) return { ok: false, error: revMkErr };
+  const revCostErr = costFieldsError({ maxCost: payload.maxCost !== undefined ? payload.maxCost
+    : (isPlainObj(payload.kindData) ? payload.kindData.maxCost : undefined) });
+  if (revCostErr) return { ok: false, error: revCostErr };
+  if (!(await media.ffmpegExists())) return { ok: false, error: '本机 ffmpeg 不可用：客户端自带的 ffmpeg.exe 缺失，请重新下载安装客户端' };
+  const v = isPlainObj(payload) ? payload.video : null;
+  if (!v || !v.path || !fs.existsSync(v.path)) return { ok: false, error: '先上传要反推的视频' };
+  // 反推后端硬校验：≤150MB/≤180秒/≤60镜，超限提示切段、不建任务不扣费
+  let revSize = 0, revDur = Number(v.duration) || 0;
+  try { revSize = fs.statSync(v.path).size; } catch { /* 下方校验兜底 */ }
+  if (!(revDur > 0)) { try { revDur = (await media.probeVideo(v.path)).duration || 0; } catch { revDur = 0; } }
+  const revValid = media.validateReverseInput({ sizeBytes: revSize, durationSec: revDur,
+    shotCount: payload.shotCount || (payload.kindData && payload.kindData.shotCount) });
+  if (!revValid.ok) return { ok: false, error: revValid.errors.join('；'), reverseValidation: revValid };
+  v.duration = revDur || v.duration;
+  const kd = isPlainObj(payload.kindData) ? payload.kindData : {};
+  /* F-03：商品素材上限 9 张：收齐 prodImgs 数组存进任务（只传第 1 张的
+     老 payload 只有 prodImg 时兜底成 1 张数组；超 9 张截断，非字符串过滤掉）。 */
+  /* F-03-NORM-START */
+  const prodImgs = (Array.isArray(kd.prodImgs) ? kd.prodImgs : (kd.prodImg ? [kd.prodImg] : []))
+    .filter(function (p) { return typeof p === 'string' && !!p; }).slice(0, 9);
+  kd.prodImgs = prodImgs;
+  kd.prodImg = prodImgs[0] || null;
+  kd.videoPath = v.path; kd.videoName = v.name || ''; /* 历史回填恢复源视频 */
+  /* F-03-NORM-END */
+  /* 提交前费用闸门：按时长估算 ASR（约 ¥0.10/分钟，长视频随分钟涨）
+     + 整视频视觉上限，明示预计上限；超限且未确认
+     （confirmCost）拦下不建任务不付费。时长未知时运行时按真实
+     时长/镜数再闸门（runReverseTask）。 */
+  if (payload.confirmCost) kd.confirmCost = true;
+  const revMaxCost = payload.maxCost !== undefined && payload.maxCost !== null && payload.maxCost !== ''
+    ? Number(payload.maxCost) : (kd.maxCost || null);
+  const revEst = estimateReverseCost({
+    durationSec: Number(v.duration) || 0, shotCount: 60,
+    hasAudio: true, hasKey: !!store.apiKey, localAsr: !!localAsr.findLocalAsr(),
+    maxCost: revMaxCost,
+  });
+  if ((Number(v.duration) || 0) > 0 && revEst.overCap && !kd.confirmCost) {
+    return { ok: false, costEstimate: revEst,
+      error: '反推预计费用超限，已拦下未建任务、未扣费：' + revEst.note
+        + '。请缩短视频，或确认接受该预计上限后再提交。' };
+  }
+  const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const task = {
+    id, name: '视频反推 · ' + v.name, sourceName: v.name, sourceDuration: v.duration || 0, sourceSizeMB: revSize ? revSize / 1024 / 1024 : null,
+    mode: 'short', kind: 'rev', kindData: kd,
+    model: models.getModel(payload.modelKey).name, modelKey: models.getModel(payload.modelKey).key,
+    segments: null, segLines: [],
+    ratio: '9:16', quality: '768p', changes: {}, keepTexts: [], refs: {}, refNames: {},
+    confirmed: true, overrides: {}, estCost: revEst.total, spent: null, status: 'waiting', progress: 0,
+    maxCost: revMaxCost, revCostEstimate: revEst,
+    stageNote: revEst.note,
+    failReason: '', segmentFiles: {}, needsRedo: [], outputPath: '', finalDuration: null,
+    revResult: null,
+    createdAt: new Date().toLocaleString('zh-CN'),
+  };
+  task.files = { video: v.path };
+  store.tasks.unshift(task);
+  store.saveTasks();
+  runReverseTask(id); // 不等它跑完：结果走 task:changed 事件
+  return { ok: true, task: publicTask(task), costEstimate: revEst };
+});
+
+/* v7.15.37 卡1 旧版 revResult 显式 opt-in 预览迁移：
+   默认仍定稿A只读拦截、不自动迁移、不覆盖原件。预览 handler 只按
+   已存任务快照重算 reverse.previewLegacyMigration、不落盘；确认
+   handler 必须带 confirmed:true，再按快照权威重算（不信任
+   renderer 传来的 revResult/segments 副本），全过才建新任务副本
+   并落盘，原件任务对象永不改写。 */
+const legacyMigrationInFlight = new Set();
+function legacyMigrationGate(payload) {
+  const p = isPlainObj(payload) ? payload : {};
+  const taskId = typeof p.taskId === 'string' ? p.taskId : '';
+  const mkErr = unknownModelError(p.modelKey);
+  if (mkErr) return { ok: false, code: 'rev_migration_model', error: mkErr };
+  const task = store.tasks.find((x) => x && x.id === taskId);
+  if (!task || task.kind !== 'rev' || !task.revResult || typeof task.revResult !== 'object') {
+    return { ok: false, code: 'rev_source_missing', error: '旧版反推任务不存在，已拦下未迁移、未落盘' };
+  }
+  if (revguard.schemaVersionOf(task.revResult) !== 1) {
+    return { ok: false, code: 'rev_not_legacy', error: '这条不是可迁移的旧版结果（已是新版逐段结果或结果损坏），未建副本；损坏请重新反推' };
+  }
+  const model = models.getModel(p.modelKey);
+  const preview = reverse.previewLegacyMigration(task.revResult,
+    { ...(task.kindData || {}), sourceDuration: task.sourceDuration }, model);
+  return { ok: true, task, model, preview };
+}
+ipcMain.handle('preview-legacy-rev-migration', (_e, payload) => {
+  const g = legacyMigrationGate(payload);
+  if (!g.ok) return g;
+  /* 预览不落盘：不 saveTasks、不改原件，只回预览明细 */
+  return { ok: g.preview.ok, code: g.preview.ok ? undefined : 'rev_legacy_preview_failed',
+    error: g.preview.ok ? undefined : g.preview.errors.join('；'),
+    taskId: g.task.id, modelKey: g.model.key, preview: g.preview };
+});
+ipcMain.handle('confirm-legacy-rev-migration', async (_e, payload) => {
+  const p = isPlainObj(payload) ? payload : {};
+  if (p.confirmed !== true) {
+    return { ok: false, code: 'rev_migration_not_confirmed',
+      error: '未显式确认迁移，已拦下未建副本、未落盘；请先预览再点确认生成迁移副本' };
+  }
+  const g = legacyMigrationGate(p);
+  if (!g.ok) return g;
+  if (!g.preview.ok) {
+    return { ok: false, code: 'rev_legacy_preview_failed', preview: g.preview,
+      error: '迁移预览未通过，已拦下未建副本、未落盘：' + g.preview.errors.join('；') };
+  }
+  const existing = store.tasks.find((x) => x && x.migratedFromTaskId === g.task.id
+    && x.revResult && x.revResult.migratedFromLegacy);
+  if (existing) {
+    return { ok: true, alreadyMigrated: true, task: publicTask(existing), preview: g.preview,
+      note: '这条旧版结果已有迁移副本，未重复建副本' };
+  }
+  if (legacyMigrationInFlight.has(g.task.id)) {
+    return { ok: false, code: 'rev_migration_in_flight', error: '迁移副本正在生成，请稍等，不要重复点确认' };
+  }
+  legacyMigrationInFlight.add(g.task.id);
+  try {
+    const mig = reverse.migrateLegacyRevResult(g.task.revResult, g.task.kindData || {});
+    if (!mig.ok) return { ok: false, code: 'rev_legacy_preview_failed', preview: g.preview, error: mig.error };
+    const migratedAt = new Date().toISOString();
+    const copy = JSON.parse(JSON.stringify(g.task));
+    copy.id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    copy.name = String(g.task.name || '视频反推') + '（旧版迁移副本）';
+    copy.status = 'done'; copy.progress = 100; copy.failReason = ''; copy.needsRedo = [];
+    copy.stage = '已完成';
+    copy.stageNote = '由旧版反推结果显式预览迁移生成的新副本（原件保留未改）；逐段结构已生成，可用反推结果重新生成';
+    copy.outputPath = ''; copy.segmentFiles = {}; copy.segmentTaskIds = {}; copy.segmentTaskMeta = {};
+    copy.segmentRequestIds = {}; copy.segmentSpent = {}; copy.segmentReceipts = {};
+    copy.segmentRefChecks = {}; copy.segmentRefDropped = {}; copy.cangyuanTaskIds = [];
+    copy.externalTaskIds = []; copy.externalRequestIds = []; copy.externalReceipts = {};
+    copy.externalRefChecks = {}; copy.externalRefDropped = {}; copy.zzaiTaskId = ''; copy.zzaiTaskMeta = null;
+    delete copy.zzaiReceipt; delete copy.zzaiRefCheck; delete copy.zzaiRefDropped;
+    delete copy.currentTaskId; delete copy.segFirstFramePaths; delete copy.segClipPaths; delete copy.segGenFirstFrames;
+    copy.spent = null; copy.createRequestId = '';
+    try { jobState.clearLedger(copy); } catch { /* 无台账字段时忽略 */ }
+    copy.createdAt = new Date().toLocaleString('zh-CN');
+    copy.migratedFromLegacy = true;
+    cop
