@@ -1,0 +1,883 @@
+sizeBytes) ? sizeBytes : null,
+    durationSec: isFinite(durationSec) ? durationSec : null,
+    shotCount: isFinite(shotCount) ? shotCount : null };
+}
+function assertReverseInput(o) {
+  const r = validateReverseInput(o);
+  if (!r.ok) { const e = new Error(r.errors.join('；')); e.code = 'REVERSE_LIMIT'; e.reverseValidation = r; throw e; }
+  return r;
+}
+
+/**
+ * 视频反推：本机实测，不编造。
+ * 返回真实读到的时长/分辨率/有无音频 + 按时间均匀抽的帧（每 5 秒 1 帧，
+ * 最多 12 帧）。提示词/结构/分镜/台词四块内容由主进程根据这些实测值
+ * 拼出来（台词只在 ASR 真转写成功时填，否则留空并说明原因）。
+ */
+
+/* 反推整视频分析代理：降到360宽/12fps省token（探针同口径），带音频轨。 */
+async function makeAnalysisProxy(videoPath, outPath) {
+  assertDistinct(videoPath, outPath, '反推代理');
+  await runFfmpeg(['-v','error','-y','-i',videoPath,'-vf','scale=360:-2,fps=12',
+    '-c:v','libx264','-crf','28','-preset','veryfast','-pix_fmt','yuv420p',
+    '-c:a','aac','-b:a','64k','-movflags','+faststart',outPath]);
+  return outPath;
+}
+
+async function reverseAnalyze(videoPath, outDir) {
+  let sizeBytes = null;
+  try { sizeBytes = fs.statSync(videoPath).size; } catch { /* probe 报源缺失 */ }
+  if (sizeBytes !== null) assertReverseInput({ sizeBytes });
+  const info = await probeVideo(videoPath);
+  const dur = info.duration || 0;
+  if (!dur || !info.width || !info.height) {
+    throw new Error('读不到视频时长/分辨率（文件可能损坏、不是视频或只有音频），无法反推：' + path.basename(videoPath));
+  }
+  assertReverseInput({ sizeBytes, durationSec: dur });
+  fs.mkdirSync(outDir, { recursive: true });
+  let cuts = [];
+  try { cuts = await detectScenes(videoPath); } catch { cuts = []; }
+  const bounds = [0, ...cuts.filter((c)=>c>0.25&&c<dur-0.25), dur]; /* v7.15.33 快切尾镜保留 */
+  let shots = [];
+  for (let i=0;i<bounds.length-1;i++) shots.push({index:i+1,start:+bounds[i].toFixed(1),end:+bounds[i+1].toFixed(1),duration:+(bounds[i+1]-bounds[i]).toFixed(1)});
+  const originalShotCount = shots.length;
+  if (shots.length>60) { // 本地反推：最多60镜不丢切点，超60才合并最短相邻镜
+    while(shots.length>60){let mi=0;for(let i=1;i<shots.length;i++)if(shots[i].duration<shots[mi].duration)mi=i;
+      const j=mi===0?1:mi-1,a=Math.min(mi,j),b=Math.max(mi,j);
+      shots.splice(a,2,{index:a+1,start:shots[a].start,end:shots[b].end,duration:+(shots[b].end-shots[a].start).toFixed(1)});
+      shots.forEach((s,i)=>s.index=i+1);}
+  }
+  if (!shots.length) shots=[{index:1,start:0,end:+dur.toFixed(1),duration:+dur.toFixed(1)}];
+  const frames=[];
+  for (const sh of shots){
+    const at=Math.min((sh.start+sh.end)/2, Math.max(0,dur-0.1));
+    const out=path.join(outDir,'rev'+sh.index+'.jpg');
+    await extractFrame(videoPath,out,at);
+    frames.push({at:+at.toFixed(1),path:out,shot:sh.index});
+    sh.frame=out;
+  }
+  return { info, frames, cuts, shots, originalShotCount, shotCount: shots.length };
+}
+
+/**
+ * 场景检测（N-01 按镜头切分）：本地 ffmpeg select 滤镜找真实镜头切点。
+ * 阈值实测（2026-12-09，ref-20s.mp4 KN95 前 20 秒，目视逐帧核对）：
+ *  - 0.3：误切——10.03s（同一口播镜头内的人头移动）、15.63s（同一特写
+ *    镜头内的手部动作）都不是真切点；
+ *  - 0.4：3 个切点 11.43s（口播→手部特写）、17.73s（特写→贴砖场景）、
+ *    19.13s（贴砖→口罩特写）全部是真镜头切换；
+ *  - 0.5：与 0.4 相同（3 个切点），没有漏切。
+ * 结论：默认 0.4。0.3 太敏感、0.5 与 0.4 相同，0.4 是最稳的默认档。
+ * 返回切点秒数数组（升序，已去重、去掉 <0.3s 的首帧误报和彼此 <0.5s 的
+ * 重复报点）。检不出切点返回 []（调用方回落到按时间均匀切）。
+ */
+async function detectScenes(videoPath, threshold) {
+  const th = threshold !== undefined && threshold !== null ? Number(threshold) : 0.4;
+  if (!isFinite(th) || th <= 0 || th >= 1) throw new Error('场景检测阈值不合法（应在 0–1 之间）：' + threshold);
+  const { stderr } = await runFfmpeg(['-v', 'info', '-nostats', '-i', videoPath,
+    '-vf', "select='gt(scene," + th + ")',showinfo", '-f', 'null', '-'],
+    { allowFail: true });
+  const cuts = [];
+  const re = /pts_time:([0-9.]+)/g;
+  let m;
+  while ((m = re.exec(stderr || '')) !== null) {
+    const t = parseFloat(m[1]);
+    if (!isFinite(t) || t < 0.3) continue;
+    if (cuts.length && t - cuts[cuts.length - 1] < 0.25) continue;
+    cuts.push(t);
+  }
+  return cuts;
+}
+
+/**
+ * 精确裁一段（N-01 每段整段编辑的片段来源）：-ss 在 -i 之后精确定位，
+ * 重编码（libx264 crf 14 + aac），保证片段时长与段长精确一致。
+ * -c copy 不能用：-ss 找关键帧会让片段开头提前、时长变长；Seedance edit
+ * 模式 duration=-1 时输出长度 = 片段长度，片段长了成片就长了。
+ * 返回 outPath。
+ */
+async function cutClip(videoPath, outPath, startSec, durationSec) {
+  assertDistinct(videoPath, outPath, '切段');
+  const start = Number(startSec), dur = Number(durationSec);
+  if (!isFinite(start) || start < 0 || !isFinite(dur) || dur <= 0) {
+    throw new Error('切段参数不合法（开始 ' + startSec + ' 秒、时长 ' + durationSec + ' 秒）');
+  }
+  const info = await probeVideo(videoPath);
+  const args = ['-v', 'error', '-y', '-ss', start.toFixed(3), '-i', videoPath,
+    '-t', dur.toFixed(3), '-map', '0:v:0'];
+  if (info.hasAudio) args.push('-map', '0:a:0');
+  args.push('-c:v', 'libx264', '-crf', '14', '-preset', 'fast', '-pix_fmt', 'yuv420p');
+  if (info.hasAudio) args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000'); else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  return outPath;
+}
+
+/**
+ * 按切点把整条视频切成片段（N-01）：cuts 是 detectScenes 返回的切点秒数，
+ * 片段覆盖 [0, duration] 全程。返回 [{start, end, duration, path}]，
+ * 文件名为 scene01.mp4、scene02.mp4…。切点本身就是原片镜头切换处，
+ * 所以按它切出来的片段装配时接缝就是一次正常切镜。
+ */
+async function splitByScenes(videoPath, outDir, cuts) {
+  const info = await probeVideo(videoPath);
+  const duration = info.duration || 0;
+  if (!duration) throw new Error('读不到视频时长，无法按镜头切分：' + path.basename(videoPath));
+  fs.mkdirSync(outDir, { recursive: true });
+  const bounds = [0];
+  (cuts || []).slice().sort((a, b) => a - b).forEach((c) => {
+    if (c > 0.3 && c < duration - 0.3) bounds.push(c);
+  });
+  bounds.push(duration);
+  const clips = [];
+  let segStart = bounds[0];
+  for (let i = 1; i < bounds.length; i++) {
+    const end = bounds[i];
+    // 过短段并入下一段而不是跳过：跳过会在成片里挖掉一截（覆盖不连续）
+    if (end - segStart < 0.2 && i < bounds.length - 1) continue;
+    const outPath = path.join(outDir, 'scene' + String(clips.length + 1).padStart(2, '0') + '.mp4');
+    await cutClip(videoPath, outPath, segStart, end - segStart);
+    clips.push({ start: +segStart.toFixed(3), end: +end.toFixed(3), duration: +(end - segStart).toFixed(3), path: outPath });
+    segStart = end;
+  }
+  return clips;
+}
+
+/**
+ * 预处理原片（第 1 步“去水印 / 去字幕”，点“应用到当前原片”时真实执行）：
+ *  - 去水印：不处理（不动）/ 智能擦除（delogo 右上角默认框）/ 边缘裁切（裁掉四边各 4%）/ 模糊遮盖（右上角模糊）
+ *  - 去字幕：不处理（不动）/ 擦除字幕带 / 裁切底部字幕（两者都是裁掉底部 12%，字幕通常在底部）
+ * 只动画面区域，不转码压缩原片画质（libx264 crf 14），音轨直接复制。
+ * 返回 outPath。调用方要把处理后的文件当作新的原片。
+ */
+async function preprocessVideo(inPath, outPath, opts) {
+  const wm = (opts && (opts.wm || opts.watermark)) || '不处理';
+  const sub = (opts && (opts.sub || opts.subtitle)) || '不处理';
+  const wmActive = ['边缘裁切', '智能擦除', '模糊遮盖'].includes(wm);
+  const subActive = ['擦除字幕带', '裁切底部字幕'].includes(sub);
+  if (!wmActive && !subActive) { // 无处理真无损
+    if (!samePath(inPath, outPath)) fs.copyFileSync(inPath, outPath);
+    return outPath;
+  }
+  assertDistinct(inPath, outPath, '预处理');
+  const args = ['-v', 'error', '-y', '-i', inPath];
+  const filters = [];
+  // 画面裁切（去水印边缘裁切 + 去字幕裁底部可以合并成一次 crop）
+  let cropW = 1, cropH = 1;
+  if (wm === '边缘裁切') { cropW = 0.92; cropH = 0.92; }
+  if (sub === '擦除字幕带' || sub === '裁切底部字幕') { cropH = Math.min(cropH, 0.88); }
+  if (cropW !== 1 || cropH !== 1) {
+    // 裁后宽高取偶数：奇数尺寸会让 libx264 退到 yuv444/奇数画幅，播放器兼容差
+    filters.push('crop=trunc(iw*' + cropW + '/2)*2:trunc(ih*' + cropH + '/2)*2:(iw-ow)/2:0');
+  }
+  if (wm === '智能擦除') {
+    // delogo 的 x/y/w/h 只收整数，不支持 iw/ih 表达式：先读真实尺寸再算
+    const info = await probeVideo(inPath);
+    const vw = info.width || 1280, vh = info.height || 720;
+    // delogo 要求框严格在画面内、不能贴边：右/下各留 1px，y 从 1 开始
+    const dx = Math.round(vw * 0.8), dw = Math.max(8, Math.round(vw * 0.2) - 1), dh = Math.max(8, Math.round(vh * 0.1) - 1);
+    filters.push('delogo=x=' + dx + ':y=1:w=' + dw + ':h=' + dh);
+  }
+  if (wm === '模糊遮盖') {
+    // 右上角 20%×10% 区域模糊：需要 filter_complex，单独走
+    let chain = '[0:v]';
+    if (filters.length) chain += filters.join(',') + '[c];[c]';
+    chain += 'split[a][b];[a]crop=iw*0.2:ih*0.1:iw*0.8:0,boxblur=20:1:5:1[wm];[b][wm]overlay=W*0.8:0[v]';
+    const info = await probeVideo(inPath);
+    const blurArgs = [...args, '-filter_complex', chain, '-map', '[v]'];
+    if (info.hasAudio) blurArgs.push('-map', '0:a:0');
+    blurArgs.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+    if (info.hasAudio) blurArgs.push('-c:a', 'copy'); else blurArgs.push('-an');
+    blurArgs.push('-movflags', '+faststart', outPath);
+    await runFfmpeg(blurArgs);
+    return outPath;
+  }
+  if (filters.length) args.push('-vf', filters.join(','));
+  args.push('-map', '0:v:0');
+  const info2 = await probeVideo(inPath);
+  if (info2.hasAudio) args.push('-map', '0:a:0');
+  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+  if (info2.hasAudio) args.push('-c:a', 'copy'); else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  return outPath;
+}
+
+/**
+ * 素材混剪（第 1 步）：把 2 条以上素材按顺序拼成一条新素材。
+ *  - 统一比例：每条先缩放到目标尺寸（9:16 → 720×1280；16:9 → 1280×720；跟随第一条 → 第一条的尺寸）
+ *  - 转场：无转场（concat 直拼）/ 交叉溶解 0.12 秒（xfade fade + acrossfade）/ 闪白（xfade fadewhite + acrossfade）
+ * 音频：各条都有音频时一起拼（acrossfade 或 concat），否则只拼画面。
+ * 返回 { outPath, duration }。
+ */
+async function mixVideos(inputs, outPath, opts) {
+  const transition = (opts && opts.transition) || '交叉溶解 0.12 秒';
+  const ratio = (opts && opts.ratio) || '9:16';
+  if (!inputs || inputs.length < 2) throw new Error('混剪至少要选 2 条素材');
+  inputs.forEach((p) => assertDistinct(p, outPath, '混剪'));
+  // 目标尺寸
+  let tw = 720, th = 1280;
+  if (ratio === '16:9') { tw = 1280; th = 720; }
+  else if (ratio === '跟随第一条') {
+    const first = await probeVideo(inputs[0]);
+    if (first.width && first.height) { tw = first.width; th = first.height; }
+  }
+  tw = evenDim(tw); th = evenDim(th); // 跟随第一条时奇数尺寸也要取偶，否则编码退档
+  const infos = [];
+  for (const p of inputs) infos.push(await probeVideo(p));
+  // 一条无声不能把其他条的声音全丢掉：无声段补等长静音（与装配同口径）
+  const anyAudio = infos.some((x) => x.hasAudio);
+  const mixFps = Math.max(...infos.map((x) => x.fps || 0)) || 30; // 保原帧率，不降到30
+  const n = inputs.length;
+  const args = ['-v', 'error', '-y'];
+  inputs.forEach((p) => args.push('-i', p));
+  const silenceIdx = {};
+  if (anyAudio) {
+    infos.forEach((info, i) => {
+      if (!info.hasAudio) {
+        silenceIdx[i] = args.filter((a) => a === '-i').length;
+        args.push('-f', 'lavfi', '-t', String(Math.max(1, (info.duration || 0) + 1)),
+          '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
+      }
+    });
+  }
+  let fc = '';
+  // 每条先缩放到目标尺寸（保持比例，黑边填充不变形）
+  for (let i = 0; i < n; i++) {
+    fc += '[' + i + ':v]scale=' + tw + ':' + th + ':flags=lanczos:force_original_aspect_ratio=decrease,pad=' + tw + ':' + th + ':(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,fps=' + mixFps + '[v' + i + '];';
+    if (anyAudio) {
+      const src = infos[i].hasAudio ? i + ':a' : silenceIdx[i] + ':a';
+      fc += '[' + src + ']'
+        + (infos[i].hasAudio ? '' : 'atrim=end=' + Math.max(0.1, infos[i].duration || 0).toFixed(3) + ',asetpts=PTS-STARTPTS,')
+        + 'aresample=48000[a' + i + '];';
+    }
+  }
+  if (transition === '无转场') {
+    let concatIn = '';
+    for (let i = 0; i < n; i++) {
+      concatIn += '[v' + i + ']';
+      if (anyAudio) concatIn += '[a' + i + ']';
+    }
+    fc += concatIn + 'concat=n=' + n + ':v=1:a=' + (anyAudio ? 1 : 0) + '[v]' + (anyAudio ? '[a]' : '') + ';';
+    args.push('-filter_complex', fc, '-map', '[v]');
+    if (anyAudio) args.push('-map', '[a]');
+  } else {
+    const xf = transition === '闪白' ? 'fadewhite' : 'fade';
+    const durs = infos.map((x) => x.duration || 0);
+    // 视频 xfade 链
+    let cur = 'v0';
+    let offset = durs[0] - 0.12;
+    for (let i = 1; i < n; i++) {
+      const out = i === n - 1 ? 'vout' : 'x' + i;
+      fc += '[' + cur + '][v' + i + ']xfade=transition=' + xf + ':duration=0.12:offset=' + offset.toFixed(3) + '[' + out + '];';
+      cur = out;
+      offset += durs[i] - 0.12;
+    }
+    if (anyAudio) {
+      let acur = 'a0';
+      let aoffset = durs[0] - 0.12;
+      for (let i = 1; i < n; i++) {
+        const aout = i === n - 1 ? 'aout' : 'ax' + i;
+        fc += '[' + acur + '][a' + i + ']acrossfade=d=0.12:c1=tri:c2=tri[' + aout + '];';
+        acur = aout;
+        aoffset += durs[i] - 0.12;
+      }
+      args.push('-filter_complex', fc, '-map', '[vout]', '-map', '[aout]');
+    } else {
+      args.push('-filter_complex', fc, '-map', '[vout]');
+    }
+  }
+  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+  if (anyAudio) args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000'); else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  const info = await probeVideo(outPath);
+  return { outPath, duration: info.duration };
+}
+
+/** 烧字幕 drawtext 滤镜串（可拼进 assemblePlanned 的同一次编码）。 */
+function buildBurnFilter(dialogue, durationSec) {
+  const text = String(dialogue || '').trim();
+  if (!text) return '';
+  const dur = Math.max(1, Number(durationSec) || 15);
+  const sentences = text.split(/(?<=[。！？!?；;])/).map((x) => x.trim()).filter(Boolean);
+  const parts = sentences.length ? sentences : [text];
+  const seg = dur / parts.length;
+  const fontCandidates = [
+    'C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf', 'C:/Windows/Fonts/simsun.ttc',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+  ];
+  const font = fontCandidates.find((f) => { try { return fs.existsSync(f); } catch { return false; } });
+  const esc = (t) => t.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'").replace(/%/g, '\\%');
+  return parts.map((part, i) => {
+    const start = (i * seg).toFixed(2), end = ((i + 1) * seg).toFixed(2);
+    const wrapped = part.replace(/(.{14})/g, '$1\n');
+    return "drawtext=" + (font ? "fontfile='" + font.replace(/:/g, '\\:') + "':" : '')
+      + "text='" + esc(wrapped) + "':fontsize=42:fontcolor=white:borderw=3:bordercolor=black"
+      + ":x=(w-text_w)/2:y=h-text_h-60:enable='between(t," + start + "," + end + ")'";
+  }).join(',');
+}
+
+/** v7.8 后期烧字幕（可选）：一次 crf14 编码、原分辨率原帧率、音轨 copy。
+ * 失败抛错由调用方保留原片。能拼进装配编码时优先用 buildBurnFilter。 */
+async function burnSubtitleText(inPath, dialogue) {
+  const text = String(dialogue || '').trim();
+  if (!text) return inPath;
+  const info = await probeVideo(inPath);
+  const filters = buildBurnFilter(text, info.duration);
+  // 非 .mp4 输入（如 .mov）也要换名：旧版只替换 .mp4 后缀，输出=输入直接失败
+  const outPath = /\.[^.\\/]+$/.test(inPath)
+    ? inPath.replace(/\.[^.\\/]+$/, '_字幕.mp4') : inPath + '_字幕.mp4';
+  assertDistinct(inPath, outPath, '烧字幕');
+  const args = ['-v', 'error', '-y', '-i', inPath, '-vf', filters, '-map', '0:v:0'];
+  if (info.hasAudio) args.push('-map', '0:a:0');
+  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+  if (info.hasAudio) args.push('-c:a', 'copy'); else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  return outPath;
+}
+
+
+/** v7.10 上传前自动压缩（真机故障：参考视频经 zzai 上传 HTTP 413，
+ * 服务端单文件上限 50MB）。>45MB 的视频/图片/音频上传前先本地压缩到
+ * <45MB：视频转 720p（长边 ≤1280、保画幅保时长）+ 按时长限码率，
+ * 图片长边 ≤1920 转 jpg，音频转 128k mp3。压缩失败抛中文提示。
+ * 压缩产物放原文件旁 *_upload.*，源文件没变就复用，不重复压。 */
+const UPLOAD_TARGET_BYTES = 45 * 1024 * 1024; // 目标 <45MB（服务端上限 50MB，留余量）
+const VIDEO_EXTS = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'];
+const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp'];
+const AUDIO_EXTS = ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg'];
+
+/** 纯函数（单测覆盖）：判断要不要压 + 压缩参数。
+ * 视频码率 = 目标字节×8/时长 − 音频 128k，钳制 250–4000 kbps；
+ * 时长未知时给 1500 kbps 兜底（压完仍超会二压降码率）。 */
+function planUploadCompress(opts) {
+  const o = opts || {};
+  const size = Number(o.sizeBytes) || 0;
+  const ext = String(o.ext || '').toLowerCase();
+  const kind = VIDEO_EXTS.includes(ext) ? 'video' : IMAGE_EXTS.includes(ext) ? 'image' : AUDIO_EXTS.includes(ext) ? 'audio' : 'other';
+  const needed = size > UPLOAD_TARGET_BYTES;
+  const plan = { needed, kind, targetBytes: UPLOAD_TARGET_BYTES, sizeBytes: size };
+  if (!needed) return plan;
+  if (kind === 'video') {
+    const dur = Number(o.duration) || 0;
+    let kbps = dur > 0 ? Math.floor((UPLOAD_TARGET_BYTES * 8) / dur / 1000) - 128 : 1500;
+    plan.videoBitrateKbps = Math.min(4000, Math.max(250, kbps));
+    plan.audioBitrateKbps = 128;
+    // 720p：长边 ≤1280、保画幅、偶数尺寸（yuv420p 要求）
+    const w = Number(o.width) || 0, h = Number(o.height) || 0;
+    plan.scaleFilter = (w && h && w > h) ? "scale='min(1280,iw)':-2" : "scale=-2:'min(1280,ih)'";
+    plan.outExt = '.mp4';
+  } else if (kind === 'image') {
+    plan.scaleFilter = "scale='min(1920,iw)':-2";
+    plan.outExt = '.jpg';
+  } else if (kind === 'audio') {
+    plan.audioBitrateKbps = 128;
+    plan.outExt = '.mp3';
+  }
+  return plan;
+}
+
+async function compressForUpload(inPath) {
+  let stat;
+  try { stat = fs.statSync(inPath); } catch { return inPath; }
+  const ext = path.extname(inPath).toLowerCase();
+  let plan = planUploadCompress({ sizeBytes: stat.size, ext });
+  if (!plan.needed) return inPath;
+  const sizeMB = (stat.size / 1024 / 1024).toFixed(1);
+  if (plan.kind === 'other') {
+    throw new Error(`文件过大（${path.basename(inPath)}，${sizeMB}MB，上传上限 50MB），且这类文件没法自动压缩，请换小一点的文件再重试`);
+  }
+  const dir = path.dirname(inPath);
+  const base = path.basename(inPath, path.extname(inPath));
+  const outPath = path.join(dir, base + '_upload' + plan.outExt);
+  // 缓存复用：压缩产物比源文件新、已达标且能探出真实时长/尺寸才复用。
+  // 只看大小+时间会把上次压缩失败留下的残缺文件当成品上传（实测垃圾文件被复用）。
+  try {
+    const os = fs.statSync(outPath);
+    if (os.size > 0 && os.size <= UPLOAD_TARGET_BYTES && os.mtimeMs >= stat.mtimeMs) {
+      const ci = await probeVideo(outPath).catch(() => null);
+      const valid = ci && (plan.kind === 'image' ? ci.width > 0
+        : plan.kind === 'audio' ? ci.duration > 0
+        : ci.duration > 0 && ci.width > 0);
+      if (valid) return outPath;
+    }
+  } catch { /* 没有缓存，往下压 */ }
+  try {
+    if (plan.kind === 'video') {
+      const info = await probeVideo(inPath).catch(() => ({}));
+      plan = planUploadCompress({ sizeBytes: stat.size, ext, duration: info.duration, width: info.width, height: info.height });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const kbps = attempt === 0 ? plan.videoBitrateKbps : Math.max(200, Math.floor(plan.videoBitrateKbps * 0.55));
+        await runFfmpeg(['-v', 'error', '-y', '-i', inPath,
+          '-vf', plan.scaleFilter, '-c:v', 'libx264', '-preset', 'veryfast',
+          '-b:v', kbps + 'k', '-maxrate', kbps + 'k', '-bufsize', (kbps * 2) + 'k',
+          '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', plan.audioBitrateKbps + 'k',
+          '-movflags', '+faststart', outPath]);
+        if (fs.statSync(outPath).size <= UPLOAD_TARGET_BYTES) break;
+      }
+    } else if (plan.kind === 'image') {
+      await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vf', plan.scaleFilter, '-q:v', '3', outPath]);
+    } else {
+      await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vn', '-c:a', 'libmp3lame', '-b:a', plan.audioBitrateKbps + 'k', outPath]);
+    }
+  } catch (e) {
+    try { fs.unlinkSync(outPath); } catch { /* 删残缺产物，免得下次被当缓存 */ }
+    throw new Error(`文件过大（${path.basename(inPath)}，${sizeMB}MB，上传上限 50MB），自动压缩失败：${String((e && e.message) || e).slice(0, 200)}。请手动把文件压缩到 50MB 以内再重试`);
+  }
+  const outSize = fs.existsSync(outPath) ? fs.statSync(outPath).size : 0;
+  if (!outSize || outSize > UPLOAD_TARGET_BYTES) {
+    throw new Error(`文件过大（${path.basename(inPath)}，${sizeMB}MB），自动压缩后仍有 ${(outSize / 1024 / 1024).toFixed(1)}MB，超过上传上限 50MB。请手动压缩或换小一点的文件再重试`);
+  }
+  return outPath;
+}
+
+/** 把一段原片加速/减速到目标段长（框架复刻外部线：原片比例映射到压缩时长）。
+ * factor = 原片段时长 / 目标时长；画面 setpts、声音 atempo 同倍率。 */
+async function speedClip(videoPath, outPath, startSec, sourceDurationSec, targetDurationSec) {
+  assertDistinct(videoPath, outPath, '变速切段');
+  const srcDur = Number(sourceDurationSec), tgtDur = Number(targetDurationSec);
+  if (!isFinite(srcDur) || srcDur <= 0 || !isFinite(tgtDur) || tgtDur <= 0
+    || !isFinite(Number(startSec)) || Number(startSec) < 0) {
+    throw new Error('变速切段参数不合法（源时长 ' + sourceDurationSec + '、目标时长 ' + targetDurationSec + '）');
+  }
+  const factor = srcDur / tgtDur;
+  if (Math.abs(factor - 1) < 0.01) return cutClip(videoPath, outPath, startSec, targetDurationSec);
+  const info = await probeVideo(videoPath);
+  // -t 必须给目标时长：给源时长时减速（factor<1）输出会被截回源时长
+  //（实测 2s→4s 只出 2s）。输入侧用 -t 源时长在 -i 前限定读取范围。
+  const args = ['-v', 'error', '-y', '-ss', Number(startSec).toFixed(3),
+    '-t', srcDur.toFixed(3), '-i', videoPath,
+    '-vf', 'setpts=PTS/' + factor.toFixed(4)];
+  if (info.hasAudio) {
+    let rest = factor; const parts = [];
+    while (rest > 2) { parts.push('atempo=2'); rest /= 2; }
+    while (rest < 0.5) { parts.push('atempo=0.5'); rest /= 0.5; }
+    parts.push('atempo=' + rest.toFixed(4));
+    args.push('-af', parts.join(','));
+  }
+  args.push('-map', '0:v:0');
+  if (info.hasAudio) args.push('-map', '0:a:0');
+  args.push('-t', tgtDur.toFixed(3),
+    '-c:v', 'libx264', '-crf', '14', '-preset', 'fast', '-pix_fmt', 'yuv420p');
+  if (info.hasAudio) args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000');
+  else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  return outPath;
+}
+
+/* ===== 去字幕 / 去水印：检测文字区域后逐帧邻域修复（不是模糊遮盖、不是裁切） =====
+ * Electron 主进程用 nativeImage 解码/编码帧图；纯 Node 测试环境没有 nativeImage 时
+ * 回落 ffmpeg delogo（同样是邻域插值修复）。复杂纹理/手指边缘可能有轻微涂抹。 */
+function _dilateMask(mask, w, h, radius, x0, y0, x1, y1) {
+  let cur = mask;
+  for (let r = 0; r < radius; r++) {
+    const next = new Uint8Array(cur);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = y * w + x;
+        if (cur[i]) continue;
+        if ((x > x0 && cur[i - 1]) || (x + 1 < x1 && cur[i + 1]) || (y > y0 && cur[i - w]) || (y + 1 < y1 && cur[i + w])) next[i] = 1;
+      }
+    }
+    cur = next;
+  }
+  return cur;
+}
+function buildSubtitleMask(bitmap, w, h) {
+  const mask = new Uint8Array(w * h);
+  const white = new Uint8Array(w * h);
+  const x0 = Math.floor(w * 0.03), x1 = Math.ceil(w * 0.97);
+  const y0 = Math.floor(h * 0.62), y1 = Math.ceil(h * 0.99); // v7.15.21 字幕搜索带收窄到底部，防误判主体纹理
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = y * w + x, o = i * 4;
+    const b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx > 185 && mx - mn < 48) white[i] = 1;
+  }
+  const radius = Math.max(3, Math.round(w / 300)); // v7.15.37 mask 外扩+1档覆盖文字抗锯齿边，减残边
+  const whiteNear = _dilateMask(white, w, h, radius * 2, x0, y0, x1, y1);
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = y * w + x, o = i * 4;
+    const b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const darkOutline = mx < 82;
+    const flowerText = y > h * 0.78 && x > w * 0.08 && x < w * 0.92 && mx > 175 && mx - mn > 110; // v7.15.21 源头收窄：花字只搜底部字幕带，防误判鞋面花纹
+    if (white[i] || (whiteNear[i] && (darkOutline || flowerText))) mask[i] = 1;
+  }
+  return _dilateMask(mask, w, h, radius, x0, y0, x1, y1);
+}
+/* FIX-005（2026-12-25）：mask 修 + 保守门控 + 修复后残检。
+ * 根因（DSH/WorkBuddy 原型实测）：原 mask 45.2% 是彩条/噪声误检，
+ * 黑底 logo 内部因 edge 不满足漏检。顺序：连通组件过滤误检 →
+ * 洞填充补内部 → ROI 可信评分门控（高对比 skip 保留原帧）→
+ * 修复后残检（残边/白弧/暗轮廓 → 回退原帧）。宁可不修，不可更明显。 */
+function _maskComponents(mask, w, h, x0, y0, x1, y1) {
+  const seen = new Uint8Array(w * h);
+  const comps = [];
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const s = y * w + x;
+    if (!mask[s] || seen[s]) continue;
+    const pixels = [];
+    const stack = [s]; seen[s] = 1;
+    let bx0 = x, bx1 = x, by0 = y, by1 = y;
+    while (stack.length) {
+      const i = stack.pop(), px = i % w, py = (i / w) | 0;
+      pixels.push(i);
+      if (px < bx0) bx0 = px; if (px > bx1) bx1 = px;
+      if (py < by0) by0 = py; if (py > by1) by1 = py;
+      const nb = [px > x0 ? i - 1 : -1, px + 1 < x1 ? i + 1 : -1, py > y0 ? i - w : -1, py + 1 < y1 ? i + w : -1];
+      for (const j of nb) if (j >= 0 && mask[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+    }
+    comps.push({ pixels, area: pixels.length, bx0, bx1, by0, by1 });
+  }
+  return comps;
+}
+/** 组件过滤 + 洞填充：删噪声小组件与横贯 ROI 的彩条/背景大组件，
+ * 保留组件 bbox 内被包围的洞（黑底 logo 内部）填入 mask。 */
+function refineMaskComponents(seed, w, h, x0, y0, x1, y1) {
+  const regionW = Math.max(1, x1 - x0), regionH = Math.max(1, y1 - y0);
+  const regionArea = regionW * regionH;
+  const out = new Uint8Array(w * h);
+  const comps = _maskComponents(seed, w, h, x0, y0, x1, y1);
+  let kept = 0, dropped = 0;
+  const keptComps = [];
+  for (const c of comps) {
+    const bw = c.bx1 - c.bx0 + 1, bh = c.by1 - c.by0 + 1;
+    const spansRegion = (bw > regionW * 0.85 && bh > regionH * 0.5)
+      || bh > regionH * 0.88 || bw > regionW * 0.92; // 彩条边界竖/横线贯穿 ROI
+    const tooBig = c.area > regionArea * 0.3;
+    const noise = c.area < 6;
+    if (spansRegion || tooBig || noise) { dropped += c.area; continue; }
+    kept += c.area;
+    keptComps.push(c);
+    for (const i of c.pixels) out[i] = 1;
+    // 洞填充：bbox 内从边界 flood 非 mask，到不了的即洞
+    const reach = new Uint8Array(bw * bh);
+    const stack = [];
+    const push = (lx, ly) => {
+      if (lx < 0 || ly < 0 || lx >= bw || ly >= bh) return;
+      const li = ly * bw + lx;
+      if (reach[li] || out[(c.by0 + ly) * w + c.bx0 + lx]) return;
+      reach[li] = 1; stack.push(li);
+    };
+    for (let lx = 0; lx < bw; lx++) { push(lx, 0); push(lx, bh - 1); }
+    for (let ly = 0; ly < bh; ly++) { push(0, ly); push(bw - 1, ly); }
+    while (stack.length) {
+      const li = stack.pop(), lx = li % bw, ly = (li / bw) | 0;
+      push(lx - 1, ly); push(lx + 1, ly); push(lx, ly - 1); push(lx, ly + 1);
+    }
+    for (let ly = 0; ly < bh; ly++) for (let lx = 0; lx < bw; lx++) {
+      const gi = (c.by0 + ly) * w + c.bx0 + lx;
+      if (!out[gi] && !reach[ly * bw + lx]) out[gi] = 1;
+    }
+  }
+  // bbox 填充：字形组件簇的并集 bbox 内部（黑底 logo 底板）一并进 mask，
+  // 密度太低（散点误检）不填，后续可信门控/残检兜底
+  if (keptComps.length) {
+    const ux0 = Math.min(...keptComps.map((c) => c.bx0)), ux1 = Math.max(...keptComps.map((c) => c.bx1));
+    const uy0 = Math.min(...keptComps.map((c) => c.by0)), uy1 = Math.max(...keptComps.map((c) => c.by1));
+    const bboxArea = (ux1 - ux0 + 1) * (uy1 - uy0 + 1);
+    if (kept / bboxArea > 0.12 && bboxArea < regionArea * 0.6) {
+      for (let y = uy0; y <= uy1; y++) for (let x = ux0; x <= ux1; x++) out[y * w + x] = 1;
+    }
+  }
+  return { mask: out, kept, dropped, components: comps.length };
+}
+/** ROI 可信评分：mask 边界环颜色越一致越可信。
+ * 高对比（彩条 std~83）→ 不可信 skip；纯色（std~30）→ 可信。 */
+function maskTrust(bitmap, w, h, mask) {
+  const ring = _dilateMask(mask, w, h, 3, 0, 0, w, h);
+  let n = 0, sr = 0, sg = 0, sb = 0;
+  const samples = [];
+  for (let i = 0; i < w * h; i++) {
+    if (!ring[i] || mask[i]) continue;
+    const o = i * 4;
+    samples.push([bitmap[o + 2], bitmap[o + 1], bitmap[o]]);
+    sr += bitmap[o + 2]; sg += bitmap[o + 1]; sb += bitmap[o]; n++;
+  }
+  if (!n) return { trust: 0, std: 999, consistency: 0, ring: 0, median: [0, 0, 0] };
+  const mr = sr / n, mg = sg / n, mb = sb / n;
+  let varSum = 0, consistent = 0;
+  for (const [r, g, b] of samples) {
+    varSum += (r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2;
+    if (Math.abs(r - mr) < 32 && Math.abs(g - mg) < 32 && Math.abs(b - mb) < 32) consistent++;
+  }
+  const std = Math.sqrt(varSum / (n * 3));
+  const consistency = consistent / n;
+  const trust = consistency * Math.max(0, 1 - std / 90);
+  return { trust, std, consistency, ring: n, median: [mr, mg, mb] };
+}
+function _roiEdgeDensity(bitmap, w, h, mask) {
+  let edges = 0, total = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (!mask[i]) continue;
+    total++;
+    const o = i * 4;
+    const gray = bitmap[o + 2] * 0.299 + bitmap[o + 1] * 0.587 + bitmap[o] * 0.114;
+    let e = 0;
+    if (x + 1 < w) { const oo = o + 4; e = Math.max(e, Math.abs(gray - (bitmap[oo + 2] * 0.299 + bitmap[oo + 1] * 0.587 + bitmap[oo] * 0.114))); }
+    if (y + 1 < h) { const oo = o + w * 4; e = Math.max(e, Math.abs(gray - (bitmap[oo + 2] * 0.299 + bitmap[oo + 1] * 0.587 + bitmap[oo] * 0.114))); }
+    if (e > 42) edges++;
+  }
+  return total ? edges / total : 0;
+}
+/** 修复后残检：残边（强边缘密度未显著下降）/白弧（边界非白而
+ * mask 内近白像素成簇）/暗轮廓（边界非暗而 mask 内近黑成簇）。
+ * 命中 → 调用方回退原帧 + risk，不交付更明显的修复。 */
+function residualCheck(before, after, w, h, mask, trust) {
+  const preEdge = _roiEdgeDensity(before, w, h, mask);
+  const postEdge = _roiEdgeDensity(after, w, h, mask);
+  const [mr, mg, mb] = trust && trust.median ? trust.median : [128, 128, 128];
+  const boundaryWhite = mr > 200 && mg > 200 && mb > 200;
+  const boundaryDark = mr < 70 && mg < 70 && mb < 70;
+  let total = 0, white = 0, dark = 0;
+  for (let i = 0; i < w * h; i++) {
+    if (!mask[i]) continue;
+    total++;
+    const o = i * 4, r = after[o + 2], g = after[o + 1], b = after[o];
+    if (r > 235 && g > 235 && b > 235) white++;
+    if (r < 28 && g < 28 && b < 28) dark++;
+  }
+  const whiteRatio = total ? white / total : 0;
+  const darkRatio = total ? dark / total : 0;
+  const reasons = [];
+  if (postEdge > 0.03 && postEdge > preEdge * 0.35) reasons.push('residual-edge');
+  if (!boundaryWhite && whiteRatio > 0.04) reasons.push('white-arc');
+  if (!boundaryDark && darkRatio > 0.04) reasons.push('dark-outline');
+  return { ok: reasons.length === 0, reasons, preEdge, postEdge, whiteRatio, darkRatio };
+}
+function buildWatermarkMask(bitmap, w, h) {
+  const mask = new Uint8Array(w * h);
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    gray[i] = bitmap[o + 2] * 0.299 + bitmap[o + 1] * 0.587 + bitmap[o] * 0.114;
+  }
+  const regions = [
+    [Math.floor(w * 0.68), Math.floor(h * 0.005), Math.ceil(w * 0.995), Math.ceil(h * 0.18)],
+    [Math.floor(w * 0.005), Math.floor(h * 0.005), Math.ceil(w * 0.32), Math.ceil(h * 0.18)],
+    [Math.floor(w * 0.68), Math.floor(h * 0.82), Math.ceil(w * 0.995), Math.ceil(h * 0.995)],
+    [Math.floor(w * 0.005), Math.floor(h * 0.82), Math.ceil(w * 0.32), Math.ceil(h * 0.995)],
+  ];
+  const radius = Math.max(3, Math.round(w / 300)); // v7.15.37 mask 外扩+1档覆盖文字抗锯齿边，减残边
+  for (const [x0, y0, x1, y1] of regions) {
+    const seed = new Uint8Array(w * h);
+    let seeds = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = y * w + x, o = i * 4;
+      const b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      const edge = Math.max(
+        x + 1 < x1 ? Math.abs(gray[i] - gray[i + 1]) : 0,
+        y + 1 < y1 ? Math.abs(gray[i] - gray[i + w]) : 0,
+      );
+      const logoLike = (mx > 190 && mx - mn < 55) || (mx > 175 && mx - mn > 100);
+      if (edge > 42 && (logoLike || mx < 70)) { seed[i] = 1; seeds++; }
+    }
+    const area = Math.max(1, (x1 - x0) * (y1 - y0));
+    if (!seeds || seeds / area > 0.45) continue; // 纹理太复杂时不乱修整块画面
+    // FIX-005：连通组件过滤彩条/噪声误检 + 洞填充补黑底 logo 内部漏检
+    const refined = refineMaskComponents(seed, w, h, x0, y0, x1, y1);
+    if (!refined.kept) continue;
+    const dilated = _dilateMask(refined.mask, w, h, radius, x0, y0, x1, y1);
+    for (let i = 0; i < mask.length; i++) if (dilated[i]) mask[i] = 1;
+  }
+  return mask;
+}
+function inpaintBitmap(bitmap, w, h, mask) {
+  const out = Buffer.from(bitmap);
+  const filled = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+  let head = 0, tail = 0;
+  for (let i = 0; i < w * h; i++) if (!mask[i]) filled[i] = 1;
+  const enqueue = (i) => { if (mask[i] && !filled[i]) { filled[i] = 2; queue[tail++] = i; } };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (!mask[i]) continue;
+    if ((x > 0 && filled[i - 1] === 1) || (x + 1 < w && filled[i + 1] === 1)
+      || (y > 0 && filled[i - w] === 1) || (y + 1 < h && filled[i + w] === 1)) enqueue(i);
+  }
+  while (head < tail) {
+    const i = queue[head++], x = i % w, y = Math.floor(i / w), o = i * 4;
+    let sb = 0, sg = 0, sr = 0, n = 0;
+    const visit = (j) => {
+      if (filled[j] !== 1) return;
+      const oo = j * 4; sb += out[oo]; sg += out[oo + 1]; sr += out[oo + 2]; n++;
+    };
+    if (x > 0) visit(i - 1);
+    if (x + 1 < w) visit(i + 1);
+    if (y > 0) visit(i - w);
+    if (y + 1 < h) visit(i + w);
+    if (n) { out[o] = Math.round(sb / n); out[o + 1] = Math.round(sg / n); out[o + 2] = Math.round(sr / n); out[o + 3] = 255; }
+    filled[i] = 1;
+    if (x > 0) enqueue(i - 1);
+    if (x + 1 < w) enqueue(i + 1);
+    if (y > 0) enqueue(i - w);
+    if (y + 1 < h) enqueue(i + w);
+  }
+  return out;
+}
+function _nativeImage() {
+  try {
+    const electron = require('electron');
+    return electron && electron.nativeImage ? electron.nativeImage : null;
+  } catch { return null; }
+}
+/** 抽样检测文字 mask（2fps PNG + nativeImage）：决定要不要处理。
+ * 返回 true/false；无 nativeImage 或检测失败返回 null（未知）。
+ * 没检测到 = 绝不重编码（此前 STTN 路径绕过检测、无字幕也整片重编变糊）。 */
+async function detectTextMaskSample(inPath, modes, info) {
+  const nativeImage = _nativeImage();
+  if (!nativeImage) return null;
+  const os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aifuke-detect-'));
+  try {
+    await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vf', 'fps=2', framePattern(dir)]);
+    const frames = fs.readdirSync(dir).filter((f) => f.endsWith('.png')).sort();
+    if (!frames.length) return null;
+    for (const f of frames) {
+      const img = nativeImage.createFromPath(path.join(dir, f));
+      if (!img || img.isEmpty()) continue;
+      const size = img.getSize();
+      const bitmap = img.toBitmap();
+      for (const mode of modes) {
+        const mask = mode === 'watermark'
+          ? buildWatermarkMask(bitmap, size.width, size.height)
+          : buildSubtitleMask(bitmap, size.width, size.height);
+        if (mask.some((v) => v)) return true;
+      }
+    }
+    return false;
+  } catch { return null; } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * 去字幕/去水印（可双开关合并）：至多一次视频编码。
+ *  - 先抽样检测：没检测到文字 → {skipped:true}，原文件不动、零编码
+ *    （任意时长都跳过；旧版 >15s 分块时没检测到也逐块重编码）。
+ *  - 单模式且检测到 → STTN 一次 crf14（原分辨率原帧率）；
+ *    STTN 不可用/失败 → 本机逐帧补画一次编码。
+ *  - 双模式（字幕+水印）→ 本机逐帧双 mask 合并、PNG 中间帧、
+ *    一次 crf14 编码（STTN 双遍=两次编码，是变糊主因，不再走）。
+ *  - 本机路径保原帧率（不四舍五入 fps）、音轨 copy 不重编。
+ *  - 无检测器又无 STTN → skipped 明示，不盲目 delogo 整片重编。
+ * opts: {modes:['subtitle'|'watermark'], mode, engine, onProgress, isCancelled}
+ * 返回 outPath 或 {skipped:true, reason} 或 {engine,path}（STTN）。
+ */
+async function removeTextInpaintMulti(inPath, outPath, opts) {
+  assertDistinct(inPath, outPath, '去字幕/水印');
+  const o = opts || {};
+  const modes = (o.modes && o.modes.length ? o.modes : [o.mode === 'watermark' ? 'watermark' : 'subtitle'])
+    .filter((m, i, a) => (m === 'subtitle' || m === 'watermark') && a.indexOf(m) === i);
+  const info = await probeVideo(inPath);
+  if (!info.duration || !info.width || !info.height) {
+    throw new Error('读不到视频信息，无法去' + (modes.includes('watermark') && modes.length === 1 ? '水印' : '字幕'));
+  }
+  const detected = o.skipDetect ? true : await detectTextMaskSample(inPath, modes, info);
+  if (detected === false) return { skipped: true, reason: 'no-mask', encodes: 0 };
+  if (modes.length === 1 && o.engine !== 'local') {
+    try {
+      const sttn = require('./sttn');
+      const r = await sttn.trySttn(inPath, outPath, modes[0]);
+      if (r) return { ...r, encodes: 1 };
+    } catch (e) {
+      if (o.onProgress) o.onProgress(0); /* STTN失败回落本机补画 */
+    }
+  }
+  const nativeImage = _nativeImage();
+  if (!nativeImage) {
+    // 无检测/补画能力时不盲目整片重编码糊掉成片，如实跳过
+    return { skipped: true, reason: 'no-detector', encodes: 0 };
+  }
+  const fps = info.fps > 0 ? info.fps : 30; // 原帧率，不四舍五入
+  const workDir = outPath + '.inpaint-' + process.pid + '-' + Date.now();
+  const frameDir = path.join(workDir, 'frames');
+  fs.mkdirSync(frameDir, { recursive: true });
+  let anyMask = false;
+  const risk = { frames: 0, total: 0, reasons: {} }; // FIX-005 保守门控/残检回退计数
+  try {
+    await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vf', 'fps=' + fps, framePattern(frameDir)]);
+    const frames = fs.readdirSync(frameDir).filter((f) => f.endsWith('.png')).sort();
+    if (!frames.length) throw new Error('抽帧失败，无法去字幕/水印');
+    for (let i = 0; i < frames.length; i++) {
+      if (o.isCancelled && o.isCancelled()) throw new Error('已取消');
+      const fp = path.join(frameDir, frames[i]);
+      const img = nativeImage.createFromPath(fp);
+      if (!img || img.isEmpty()) continue;
+      const size = img.getSize();
+      let bitmap = img.toBitmap();
+      let repaired = false;
+      for (const mode of modes) {
+        const mask = mode === 'watermark'
+          ? buildWatermarkMask(bitmap, size.width, size.height)
+          : buildSubtitleMask(bitmap, size.width, size.height);
+        const maskCount = mask.reduce((a, v) => a + v, 0);
+        const maskRatio = maskCount / Math.max(1, size.width * size.height);
+        if (maskRatio > 0.12) return { skipped: true, reason: 'mask-too-large', encodes: 0, maskRatio }; // v7.15.21 命中面积超阈值 fail-closed，不抹主体
+        if (maskCount) {
+          // FIX-005 C 保守门控：边界高对比/主色不一致 → 本帧保留原帧 + risk
+          const trust = maskTrust(bitmap, size.width, size.height, mask);
+          risk.total++;
+          if (trust.std > 55 || trust.consistency < 0.55) {
+            risk.frames++; risk.reasons['low-trust'] = (risk.reasons['low-trust'] || 0) + 1;
+            continue;
+          }
+          const before = bitmap;
+          const after = inpaintBitmap(bitmap, size.width, size.height, mask);
+          // FIX-005 修复后残检：残边/白弧/暗轮廓 → 回退原帧 + risk
+          const res = residualCheck(before, after, size.width, size.height, mask, trust);
+          if (!res.ok) {
+            risk.frames++;
+            for (const r of res.reasons) risk.reasons[r] = (risk.reasons[r] || 0) + 1;
+            continue;
+          }
+          bitmap = after; repaired = true;
+        }
+      }
+      if (repaired) {
+        anyMask = true;
+        const outImg = nativeImage.createFromBitmap(bitmap, { width: size.width, height: size.height });
+        fs.writeFileSync(fp, outImg.toPNG()); // PNG 无损中间帧
+      }
+      if (o.onProgress) o.onProgress(((i + 1) / frames.length) * 100);
+    }
+    if (!anyMask) return { skipped: true, reason: risk.frames ? 'low-trust' : 'no-mask', encodes: 0, risk };
+    const args = ['-v', 'error', '-y', '-framerate', String(fps), '-i', framePattern(frameDir),
+      '-i', inPath, '-map', '0:v:0'];
+    if (info.hasAudio) args.push('-map', '1:a:0');
+    args.push('-t', info.duration.toFixed(3),
+      '-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+    if (info.hasAudio) args.push('-c:a', 'copy'); else args.push('-an');
+    args.push('-movflags', '+faststart', outPath);
+    await runFfmpeg(args);
+    return { path: outPath, engine: modes.length > 1 ? 'local-combined' : 'local', encodes: 1, risk };
+  } finally {
+    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+async function removeTextInpaint(inPath, outPath, opts) {
+  const o = opts || {};
+  return removeTextInpaintMulti(inPath, outPath, { ...o, modes: [o.mode === 'watermark' ? 'watermark' : 'subtitle'] });
+}
+
+module.exports = {
+  _runFfmpegRaw: runFfmpeg, _parseProbeStderr: parseProbeStderr, _ffmpegFailure: ffmpegFailure, _framePattern: framePattern, _samePath: samePath,
+  _pngSize: pngSize, _evaluateQuadrants: evaluateQuadrants, _upscaleBlackBlockGate: upscaleBlackBlockGate,
+  resolveFfmpeg, ffmpegExists, probeDuration, probeVideo, extractFrame, extractTailFrame, extractAudio, extractAudioSegment,
+  decodeAudio, speechBounds, planTrim, trimTake, assemble, assemblePlanned,
+  pressHighlights, extractProductCrop,
+  trimToDuration, enhanceVideo, enhanceVideoAI, findRealEsrgan, muxOriginalAudio, reverseAnalyze, makeAnalysisProxy, preprocessVideo, mixVideos,
+  detectScenes, cutClip, splitByScenes, burnSubtitleText, buildBurnFilter, speedClip, buildSubtitleMask, buildWatermarkMask, inpaintBitmap, removeTextInpaint, removeTextInpaintMulti, detectTextMaskSample,
+  refineMaskComponents, maskTrust, residualCheck,
+  UPLOAD_TARGET_BYTES, planUploadCompress, compressForUpload,
+  postProcessState, applyPostProcessState, sha256File,
+  REVERSE_MAX_BYTES, REVERSE_MAX_SECONDS, REVERSE_MAX_SHOTS,
+  validateReverseInput, assertReverseInput,
+};
