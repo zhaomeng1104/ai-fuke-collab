@@ -1,4 +1,7 @@
-会被 400 拒绝，见 1:1 refreshR11Estimate），用
+e');
+        var fres = effRes('frame');
+        var fratio = activeSegVal('frameRatioSeg', 'data-frame-ratio') || '9:16';
+        /* 预估只收整数秒（分数段会被 400 拒绝，见 1:1 refreshR11Estimate），用
            Math.round(eff) 问价；流水线按段计费，段长之和与取整后时长一致。 */
         var fest = frameState.lenMode === 'long' ? longFeeEst('frame', fm, Math.round(eff), fres, fratio) : requestUnitEst('frame', { modelKey: fm.key, seconds: Math.round(eff), res: fres, ratio: fratio, prompt: estPromptFor('frame', { dur: eff }) });
         var fgenFee = null, ftotal = null, ffeeText, ftotalText;
@@ -672,46 +675,57 @@
   /* v7.15.37 定稿A 整任务绑定：selectedRevTaskId+taskVersion+
      sourceFingerprint+dirty。回填只认选中任务，删 prompt 反查与
      跨任务取图；所有可编辑字段纳入 dirty，迟到事件不抢选中。 */
-  var selectedRevTaskId = null, selectedRevTaskVersion = 0, loadedRevPrompt = '', revLoadedSnapshot = '';
-  function revFingerprint(task) {
-    var r = (task && task.revResult) || {};
-    return [task && task.id, task && task.status, r.analyzedAt || '', String(r.prompt || '').length,
-      Array.isArray(r.segments) ? r.segments.length : 0].join('|');
+  var selectedRevTaskId = null, selectedRevTaskVersion = 0, selectedRevSnapshot = null, loadedRevPrompt = '', revLoadedSnapshot = '';
+  var RB = window.RevBinding;
+  function revBindingState() {
+    return { selectedRevTaskId: selectedRevTaskId, selectedRevTaskVersion: selectedRevTaskVersion, selectedRevSnapshot: selectedRevSnapshot };
+  }
+  function revSnapshotCurrent(snap) { return RB.snapshotCurrent(snap, revBindingState(), tasks); }
+  function clearRevSelection() {
+    selectedRevTaskId = null; selectedRevTaskVersion++; selectedRevSnapshot = null; revLoadedSnapshot = '';
   }
   function revEditableSnapshot() {
-    return JSON.stringify({ prompt: ($('revPrompt') || {}).value || '',
+    return RB.editableSnapshot({ prompt: ($('revPrompt') || {}).value || '',
       prodName: ($('revProdName') || {}).value || '', prodInfo: ($('revProdInfo') || {}).value || '',
       country: ($('revCountry') || {}).value || '', lang: ($('revLang') || {}).value || '',
-      useProd: !!revState.useProd, imgs: revState.imgs.map(function (x) { return x.path; }) });
+      useProd: !!revState.useProd, imgs: revState.imgs.map(function (x) { return x.path; }),
+      struct: ($('revStruct') || {}).value || '', shots: ($('revShots') || {}).value || '',
+      lines: ($('revLines') || {}).value || '',
+      video: revState.video || null, videoName: revState.videoName || '',
+      duration: revState.duration == null ? null : revState.duration,
+      sourceDuration: revState.sourceDuration == null ? null : revState.sourceDuration,
+      sizeMB: revState.sizeMB == null ? null : revState.sizeMB });
   }
   function revIsDirty() { return !!selectedRevTaskId && revEditableSnapshot() !== revLoadedSnapshot; }
   function revIsLegacy(res) { return !res || !(Array.isArray(res.segments) && res.segments.length); }
   function fillRevResult(res, task) {
     if (!res) return false;
-    if (task && selectedRevTaskId && task.id !== selectedRevTaskId && revIsDirty()) {
+    if (task && selectedRevTaskId && revIsDirty()) { /* 同卡重填也保护修改 */
       toast('当前反推内容已修改，未覆盖你的修改；想切换历史结果请先复制保存并清空，再点这张卡'); return false;
     }
     var promptEl = $('revPrompt');
     if (promptEl) promptEl.value = res.prompt || '';
-    if (task) { selectedRevTaskId = task.id; selectedRevTaskVersion++; }
+    if (task) { selectedRevTaskId = task.id; selectedRevTaskVersion++; selectedRevSnapshot = RB.makeSnapshot(task, selectedRevTaskVersion); }
     loadedRevPrompt = res.prompt || '';
     var kd = (task && task.kindData) || {};
     var dur = (res.info && Number(res.info.duration)) || (task && Number(task.sourceDuration)) || null;
     if (dur) revState.duration = dur;
     revState.sourceDuration = dur;
-    var srcVideo = (task && task.files && task.files.video) || kd.videoPath || null;
-    if (srcVideo) { revState.video = srcVideo; revState.videoName = (task && task.sourceName) || revState.videoName; }
+    var srcVideo = (task && task.sourceVideo) || kd.videoPath || null;
+    if (srcVideo) { revState.video = srcVideo; revState.videoName = kd.videoName || (task && task.sourceName) || revState.videoName; }
+    else if (task) { revState.video = null; revState.videoName = ''; toast('这条历史反推的源视频路径已失效，仅可查看/复制结果；重新生成或重新反推请重新上传视频'); }
+    revState.sizeMB = (task && Number(task.sourceSizeMB)) || revState.sizeMB || null;
     var prodImgs = (Array.isArray(res.prodImgs) && res.prodImgs.length ? res.prodImgs
       : (Array.isArray(kd.prodImgs) ? kd.prodImgs : (kd.prodImg ? [kd.prodImg] : []))).slice(0, 9);
     revState.imgs = prodImgs.map(function (pp) { return { path: pp, name: String(pp).split(/[\\/]/).pop() || '商品图' }; });
-    revState.useProd = !!kd.useProd || prodImgs.length > 0;
+    revState.useProd = RB.resolveUseProd(kd, prodImgs); /* 按保存值恢复，false+有图仍 false */
     var seg = $('revProdSeg');
     if (seg) seg.querySelectorAll('button').forEach(function (b) { b.classList.toggle('active', (b.getAttribute('data-rev-prod') === 'on') === revState.useProd); });
     var block = $('revProdBlock'); if (block) block.style.display = revState.useProd ? '' : 'none';
     if ($('revProdName')) $('revProdName').value = kd.prodName || '';
     if ($('revProdInfo')) $('revProdInfo').value = kd.prodInfo || '';
-    if ($('revCountry') && kd.country) $('revCountry').value = kd.country;
-    if ($('revLang') && kd.lang) $('revLang').value = kd.lang;
+    if ($('revCountry')) $('revCountry').value = kd.country || '中国';
+    if ($('revLang')) $('revLang').value = (kd.lang === '中文' ? '普通话' : (kd.lang || '普通话'));
     var chips = $('revProdImgChips'); if (chips) chips.innerHTML = revState.imgs.map(function (x) { return '<span class="chip"><img src="' + esc(fileUrl(x.path)) + '" alt="">' + esc(x.name) + '</span>'; }).join('');
     var structEl = $('revStruct');
     if (structEl) structEl.textContent = (revIsLegacy(res) ? '【旧版结果，仅可查看/复制；重新生成请先重新反推】' : '') + (res.structure || '');
@@ -953,27 +967,4 @@
         for (var i = 0; i < tasks.length; i++) if (tasks[i].id === id) { t = tasks[i]; break; }
         if (!t) break; // 任务还没合并进本地列表（task:changed 在路上），等它到了再触发 drain
         if (t.status === 'done' || t.status === 'failed' || t.status === 'running' || (t.outputPath && t.outputExists !== false)) { autoQueue.shift(); continue; } // 成片已在本机不再启动，防重复提交扣费
-        var runningTasks = tasks.filter(function (x) { return x.status === 'running'; });
-        var isExternalTask = function (x) { return x.kind === 'swap' || isExternalModel(getModel(x.modelKey)); };
-        var isExt = isExternalTask(t);
-        if (runningTasks.length >= (settings.taskConcurrency || 20)) break; // 满任务并发先排队，有任务完成再 drain 自动启动
-        autoQueue.shift();
-        var n = await startTaskIds([id]);
-        if (!n) {
-          var t2 = null;
-          for (var j = 0; j < tasks.length; j++) if (tasks[j].id === id) { t2 = tasks[j]; break; }
-          if (t2 && t2.status === 'waiting') { autoQueue.unshift(id); break; } // 启动失败，等下次触发再试
-        }
-      }
-    } finally { autoDraining = false; }
-  }
-  var startInFlight = {};
-  var downloadInFlight = {};
-  async function startTaskIds(ids) {
-    var started = 0;
-    for (var i = 0; i < ids.length; i++) {
-      var t = tasks.find(function (x) { return x.id === ids[i]; });
-      /* 成片文件已在本机（状态可能停在 waiting/failed）绝不重提；
-         同 id 启动请求在途时连点开始/重试不重复发 IPC。 */
-      if (!t || t.status === 'running' || t.status === 'done' || (t.outputPath && t.outputExists !== false) || startInFlight[ids[i]]) continue;
-      startInFlig
+        var runningTasks = tasks.filter(function (x) { return 
