@@ -1,0 +1,159 @@
+
+      on('prodRecipeBrowseBtn', function () { var g = $('prodRecipeGrid'); if (g) g.innerHTML = prodRecipeCardsHtml(); var d = $('prodRecipeDialog'); if (d && !d.open) d.showModal(); });
+      on('prodRecipeDlgCloseBtn', function () { var d = $('prodRecipeDialog'); if (d) d.close(); });
+      var selList = $('prodSelList');
+      if (selList) selList.addEventListener('click', function (e) {
+        var mv = e.target.closest('[data-prod-move]');
+        if (mv && !mv.disabled) { var i = parseInt(mv.getAttribute('data-idx'), 10), j = i + parseInt(mv.getAttribute('data-prod-move'), 10); if (j < 0 || j >= prodState.structs.length) return; var t = prodState.structs[i]; prodState.structs[i] = prodState.structs[j]; prodState.structs[j] = t; prodFreeChanged(); return; }
+        var rm = e.target.closest('[data-prod-remove]');
+        if (rm) { prodState.structs.splice(parseInt(rm.getAttribute('data-prod-remove'), 10), 1); prodFreeChanged(); }
+      });
+      on('prodClearBtn', function () { if (!prodState.structs.length) return; prodState.structs = []; prodFreeChanged(); toast('已清空已选结构，请先选结构再提交'); });
+      on('prodStructAddBtn', function () { prodDraft = prodState.structs.slice(); var h = $('prodDraftHint'); if (h) h.textContent = ''; renderProdDraft(); var d = $('prodStructDialog'); if (d && !d.open) d.showModal(); });
+      on('prodStructDlgCloseBtn', function () { var d = $('prodStructDialog'); if (d) d.close(); });
+      var sg = $('prodStructGrid');
+      if (sg) sg.addEventListener('click', function (e) { var b = e.target.closest('[data-prod-addstruct]'); if (!b) return; if (prodDraft.length >= PROD_MAX_STRUCT) { var h = $('prodDraftHint'); if (h) h.textContent = '已满 12 个结构，不能再加了；先在右侧删掉一个再添加。'; toast('已选结构已满 12 个，不能再加了'); return; } var h2 = $('prodDraftHint'); if (h2) h2.textContent = ''; prodDraft.push(b.getAttribute('data-prod-addstruct')); renderProdDraft(); });
+      var sl = $('prodStructSelList');
+      if (sl) sl.addEventListener('click', function (e) { var b = e.target.closest('[data-prod-draft-del]'); if (!b) return; prodDraft.splice(parseInt(b.getAttribute('data-prod-draft-del'), 10), 1); var h = $('prodDraftHint'); if (h) h.textContent = ''; renderProdDraft(); });
+      on('prodStructConfirmBtn', function () { var changed = prodDraft.join('|') !== prodState.structs.join('|'); prodState.structs = prodDraft.slice(); var d = $('prodStructDialog'); if (d) d.close(); if (changed) prodState.recipe = -1; renderProdStructs(); toast(prodState.structs.length ? ('已搭配 ' + prodState.structs.length + ' 个结构') : '已清空已选结构，请先选结构再提交'); });
+      function setDur(d) { prodState.dur = d; prodClampDur(true); renderProdFee(); }
+      onInput('prodDurRange', function (e) { setDur(parseInt(e.target.value, 10) || 5); });
+      on('prodDurMinus', function () { setDur(prodState.dur - 1); });
+      on('prodDurPlus', function () { setDur(prodState.dur + 1); });
+      function setCount(c) { c = Math.max(1, Math.min(50, Math.round(c) || 1)); var el = $('prodCount'); if (el) el.value = String(c); renderProdFee(); }
+      on('prodCountMinus', function () { setCount((parseInt(($('prodCount') || {}).value, 10) || 1) - 1); });
+      on('prodCountPlus', function () { setCount((parseInt(($('prodCount') || {}).value, 10) || 1) + 1); });
+      on('prodBatchBtn', function () { showView('videos'); setSideActive('videos'); renderVm(); });
+    })();
+    onChange('frameResSel', function () { modRes.frame = ($('frameResSel') || {}).value || '720P'; renderFrameFee(); });
+    onChange('tdResSel', function () { modRes.wall = ($('tdResSel') || {}).value || '720P'; renderTdFee(); });
+    onChange('sdDur', syncSdModel);
+    onChange('sdRes', function () { modRes.sd = ($('sdRes') || {}).value || '720P'; syncSdModel(); });
+    onChange('sdRatio', function () { modRatio.sd = ($('sdRatio') || {}).value || '9:16'; syncSdModel(); });
+    onChange('r11ResSel', function () { r11.res = ($('r11ResSel') || {}).value || '720P'; renderR11Cost(); });
+    onChange('enhFps', function () { });
+    onChange('revProdSeg', function () {
+      revState.useProd = ($('revProdSeg') || {}).value === 'yes';
+      var block = $('revProdBlock');
+      if (block) block.style.display = revState.useProd ? '' : 'none';
+    });
+    onChange('pubCat', function () { });
+
+    /* 任务事件（主进程推送）：task:changed 带整条任务，task:progress 带进度 */
+    window.api.onTaskChanged(function (t) {
+      if (!t || !t.id) return;
+      var i = tasks.findIndex(function (x) { return x.id === t.id; });
+      if (i >= 0) tasks[i] = t; else tasks.unshift(t);
+      /* A-01：有排队等自动开始的任务时，新任务到达 / 有任务跑完都要再触发 drain */
+      if (autoQueue.length) drainAutoStart();
+      if (t.status === 'done' || t.status === 'failed') { check429(taskProvider(t), (t.failReason || '') + ' ' + (t.stageNote || '')); refreshBalance(true); }
+      refreshTaskLists();
+      if (t.kind === 'rev' && t.status === 'done' && t.revResult && (!selectedRevTaskId || (t.id === selectedRevTaskId && !revIsDirty()))) fillRevResult(t.revResult, t);
+      if (t.kind === 'enh') {
+        var f = enhState.files.find(function (x) { return x.name === t.sourceName; });
+        if (f) {
+          f.status = t.status;
+          if (t.outputPath) f.outPath = t.outputPath;
+          if (t.id) f.taskId = t.id;
+          renderEnhList();
+        }
+      }
+    });
+    window.api.onTaskProgress(function (ev) {
+      if (!ev || !ev.id) return;
+      var t = tasks.find(function (x) { return x.id === ev.id; });
+      if (t) {
+        /* 进度/阶段不在卡片上显示（原站占位卡无进度条）：只更新字段，
+           不全量重渲染 8 个任务列表——进度事件频繁，整表 innerHTML
+           重建会堵渲染线程、打断缩略图播放，是界面卡死的来源之一。
+           状态变化走 onTaskChanged 才重渲染。 */
+        t.progress = ev.progress;
+        t.stage = ev.stage;
+        t.stageNote = ev.note;
+      }
+    });
+  }
+  /* 通用段按钮：.seg/.cseg 容器里的按钮，点谁谁 active，再按容器 id 分发 */
+  function handleSegButton(t) {
+    var seg = t.closest('.seg') || t.closest('.cseg');
+    if (!seg) return false;
+    seg.querySelectorAll('button').forEach(function (b) { b.classList.remove('active'); });
+    t.classList.add('active');
+    var id = seg.id || '';
+    /* 比例进预估 key/价格：切换后必须重算费用，否则显示价与提交参数不一致 */
+    if (id === 'genRatioSeg') { renderGenFee(); return true; }
+    if (id === 'prodRatioSeg') { renderProdFee(); return true; }
+    if (id === 'frameRatioSeg') { renderFrameFee(); return true; }
+    if (id === 'tdRatioSeg') { renderTdFee(); return true; }
+    if (id === 'enhResSeg') { return true; }
+    if (id === 'revProdSeg') {
+      revState.useProd = t.getAttribute('data-rev-prod') === 'on';
+      var block = $('revProdBlock');
+      if (block) block.style.display = revState.useProd ? '' : 'none';
+      return true;
+    }
+    return true;
+  }
+  function renderOutDir() {
+    var els = document.querySelectorAll('.output-dir-path');
+    els.forEach(function (el) { el.textContent = settings.outputDir || '（未设置）'; });
+  }
+
+  /* ================= 初始化 ================= */
+  async function init() {
+    /* 点击委托（含侧栏导航）必须在首个 await 之前就绑好：之前它在 init
+       末尾才绑，启动期（getState / 余额接口未返回）用户点侧栏会被静默丢掉，
+       视频管理页因此可能一直停留在空态、0 张卡片；绑早了处理器读到的都
+       是安全默认值（tasks=[]、getModel 有兜底），init 完成会再刷新一次。 */
+    bindEvents();
+    var state = await window.api.getState();
+    settings = state.settings || {};
+    MODELS = settings.models || [];
+    userTpls = settings.userTpls || [];
+    tasks = state.tasks || [];
+    renderZzaiState();
+    refreshBalance(true); /* 总余额后台读，不阻塞首屏；读到自动刷新顶栏 */
+    startTaskPolling(); /* N2 定向轮询进行中任务 */
+    renderOutDir();
+    sdSetMode('prod');
+    syncSdModel();
+    ['swap', 'wm', 'sub'].forEach(function (kind) { renderToolState(kind); });
+    renderProdStructs();
+    renderProdFee();
+    renderFrameFee();
+    /* v7.7：恢复上次的 1:1 生成方式选择（主进程 settings 记住的） */
+    r11.genMode = settings.r11GenMode === 'parallel' ? 'parallel' : 'serial';
+    renderR11Settings();
+    renderEnhList();
+    renderRevStart();
+    refreshTaskLists();
+    restoreLatestRevResult(); /* v7.15.37 重启回填历史反推 */
+    syncModule('gen');
+    syncModule('wall');
+    syncModule('prod');
+    syncModule('frame');
+    syncModule('rev');
+    syncModule('sd');
+    /* 启动期用户已自己导航过就别再强行跳回首页（否则会把人从视频管理页拽走） */
+    if (!userNavigated) { showView('home'); setSideActive('home'); }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+
+/* v7.15.21 成片放大查看：双击预览按原始尺寸播放，不拉伸不裁切 */
+document.addEventListener('dblclick', function (e) {
+  var v = e.target && e.target.closest && e.target.closest('video.task-thumb-video, video.vm-thumb-video');
+  if (!v) return;
+  var src = v.getAttribute('data-src') || v.currentSrc || v.src;
+  if (!src) return;
+  var old = document.getElementById('enlargePreview'); if (old) old.remove();
+  var box = document.createElement('div'); box.id = 'enlargePreview';
+  box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:9999;display:flex;align-items:center;justify-content:center';
+  box.innerHTML = '<video src="' + src + '" controls autoplay playsinline style="max-width:96vw;max-height:96vh;object-fit:contain"></video>';
+  box.addEventListener('click', function (ev) { if (ev.target === box) box.remove(); });
+  document.body.appendChild(box);
+});
