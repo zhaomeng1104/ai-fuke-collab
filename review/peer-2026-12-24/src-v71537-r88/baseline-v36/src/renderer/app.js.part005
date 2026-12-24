@@ -1,0 +1,73 @@
+rFrameFee(); return true; }
+    if (id === 'tdRatioSeg') { renderTdFee(); return true; }
+    if (id === 'enhResSeg') { return true; }
+    if (id === 'revProdSeg') {
+      revState.useProd = t.getAttribute('data-rev-prod') === 'on';
+      var block = $('revProdBlock');
+      if (block) block.style.display = revState.useProd ? '' : 'none';
+      return true;
+    }
+    return true;
+  }
+  function renderOutDir() {
+    var els = document.querySelectorAll('.output-dir-path');
+    els.forEach(function (el) { el.textContent = settings.outputDir || '（未设置）'; });
+  }
+
+  /* ================= 初始化 ================= */
+  async function init() {
+    /* 点击委托（含侧栏导航）必须在首个 await 之前就绑好：之前它在 init
+       末尾才绑，启动期（getState / 余额接口未返回）用户点侧栏会被静默丢掉，
+       视频管理页因此可能一直停留在空态、0 张卡片；绑早了处理器读到的都
+       是安全默认值（tasks=[]、getModel 有兜底），init 完成会再刷新一次。 */
+    bindEvents();
+    var state = await window.api.getState();
+    settings = state.settings || {};
+    MODELS = settings.models || [];
+    userTpls = settings.userTpls || [];
+    tasks = state.tasks || [];
+    renderZzaiState();
+    refreshBalance(true); /* 总余额后台读，不阻塞首屏；读到自动刷新顶栏 */
+    startTaskPolling(); /* N2 定向轮询进行中任务 */
+    renderOutDir();
+    sdSetMode('prod');
+    syncSdModel();
+    ['swap', 'wm', 'sub'].forEach(function (kind) { renderToolState(kind); });
+    renderProdStructs();
+    renderProdFee();
+    renderFrameFee();
+    /* v7.7：恢复上次的 1:1 生成方式选择（主进程 settings 记住的） */
+    r11.genMode = settings.r11GenMode === 'parallel' ? 'parallel' : 'serial';
+    renderR11Settings();
+    renderEnhList();
+    renderRevStart();
+    refreshTaskLists();
+    syncModule('gen');
+    syncModule('wall');
+    syncModule('prod');
+    syncModule('frame');
+    syncModule('rev');
+    syncModule('sd');
+    /* 启动期用户已自己导航过就别再强行跳回首页（否则会把人从视频管理页拽走） */
+    if (!userNavigated) { showView('home'); setSideActive('home'); }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+
+/* v7.15.21 成片放大查看：双击预览按原始尺寸播放，不拉伸不裁切 */
+document.addEventListener('dblclick', function (e) {
+  var v = e.target && e.target.closest && e.target.closest('video.task-thumb-video, video.vm-thumb-video');
+  if (!v) return;
+  var src = v.getAttribute('data-src') || v.currentSrc || v.src;
+  if (!src) return;
+  var old = document.getElementById('enlargePreview'); if (old) old.remove();
+  var box = document.createElement('div'); box.id = 'enlargePreview';
+  box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:9999;display:flex;align-items:center;justify-content:center';
+  box.innerHTML = '<video src="' + src + '" controls autoplay playsinline style="max-width:96vw;max-height:96vh;object-fit:contain"></video>';
+  box.addEventListener('click', function (ev) { if (ev.target === box) box.remove(); });
+  document.body.appendChild(box);
+});
