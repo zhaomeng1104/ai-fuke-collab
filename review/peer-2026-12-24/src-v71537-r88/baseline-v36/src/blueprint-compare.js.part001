@@ -1,0 +1,102 @@
+rict: { maxDiffRatio: 0.001, noiseThreshold: 8, note: '严格档：差异>0.1% 失败' },
+  standard: { maxDiffRatio: 0.005, noiseThreshold: 16, note: '标准档：差异>0.5% 失败' },
+  loose: { maxDiffRatio: 0.02, noiseThreshold: 24, note: '宽松档：差异>2% 失败' },
+};
+function classifyDiffRatio(diffRatio, tier) {
+  const t = THRESHOLD_TIERS[tier] || THRESHOLD_TIERS.standard;
+  if (typeof diffRatio !== 'number' || !isFinite(diffRatio)) return { verdict: 'unknown', tier: tier || 'standard', ...t };
+  return { verdict: diffRatio <= t.maxDiffRatio ? 'pass' : diffRatio <= t.maxDiffRatio * 2 ? 'warn' : 'fail', tier: tier || 'standard', ...t };
+}
+/**
+ * 基准图目录约定：
+ *   <root>/baselines/<page>/<theme>-<viewport>.png      已确认的基准（进版本库）
+ *   <root>/actual/<page>/<theme>-<viewport>.png         本次截图
+ *   <root>/diff/<page>/<theme>-<viewport>.diff.png      失败时的差异图
+ *   <root>/blueprints/<page>/<theme>-<viewport>.json    对应蓝图
+ */
+function baselinePaths(root, page, theme, viewportName) {
+  const base = theme + '-' + viewportName;
+  return {
+    baseline: path.join(root, 'baselines', page, base + '.png'),
+    actual: path.join(root, 'actual', page, base + '.png'),
+    diff: path.join(root, 'diff', page, base + '.diff.png'),
+    blueprint: path.join(root, 'blueprints', page, base + '.json'),
+  };
+}
+/**
+ * 生成浅/深色 × 多视口回归清单。
+ * opts: {root, pages:['home',...] 或 [{name,tier,maskSelectors}], themes:['light','dark'],
+ *        viewports:[{name,width,height}], tier:'standard', maskSelectors:[]}
+ */
+function planVisualRegression(opts) {
+  const o = opts || {};
+  const root = o.root || 'visual-regression';
+  const themes = o.themes || ['light', 'dark'];
+  const viewports = o.viewports || DEFAULT_VIEWPORTS;
+  const pages = (o.pages || []).map((p) => typeof p === 'string' ? { name: p } : p);
+  if (!pages.length) throw new Error('planVisualRegression 需要 pages');
+  const checklist = [];
+  for (const page of pages) for (const theme of themes) for (const vp of viewports) {
+    const tier = page.tier || o.tier || 'standard';
+    if (!THRESHOLD_TIERS[tier]) throw new Error('未知阈值档：' + tier);
+    checklist.push({
+      id: page.name + '/' + theme + '-' + vp.name,
+      page: page.name, theme, viewport: { ...vp }, tier,
+      threshold: { ...THRESHOLD_TIERS[tier] },
+      maskSelectors: [...(o.maskSelectors || []), ...(page.maskSelectors || [])],
+      paths: baselinePaths(root, page.name, theme, vp.name),
+    });
+  }
+  return { root, generatedAt: new Date().toISOString(), count: checklist.length, checklist };
+}
+/** 按清单建目录（只建目录不写基准图；基准图须人工确认后放入，防把坏图当基准）。 */
+function ensureBaselineDirs(plan) {
+  const dirs = new Set();
+  for (const item of plan.checklist) for (const p of Object.values(item.paths)) dirs.add(path.dirname(p));
+  for (const d of dirs) fs.mkdirSync(d, { recursive: true });
+  return [...dirs];
+}
+/** 从蓝图按选择器取遮罩盒子（动态区在蓝图里的位置 → 像素门 masks）。 */
+function masksFromBlueprint(bp, selectors) {
+  const wanted = new Set(selectors || []);
+  return (bp.elements || []).filter((e) => e.box && (wanted.has(e.selector) || wanted.has(e.key) || wanted.has('#' + e.id)))
+    .map((e) => ({ ...e.box, label: e.selector || e.key }));
+}
+/**
+ * 汇总一轮回归：results 为 {id: 像素门结果} 或 [{id,...}]。
+ * 缺基准/没跑的项单列 missing，不算通过。
+ */
+function evaluateVisualRegression(plan, results) {
+  const byId = Array.isArray(results)
+    ? Object.fromEntries(results.map((r) => [r.id, r])) : (results || {});
+  const items = plan.checklist.map((item) => {
+    const r = byId[item.id];
+    if (!r) return { id: item.id, verdict: 'missing', note: '未跑或缺基准图' };
+    if (r.sameSize === false) return { id: item.id, verdict: 'fail', note: r.note || '尺寸不一致' };
+    const c = classifyDiffRatio(r.diffRatio, item.tier);
+    return { id: item.id, verdict: c.verdict, diffPercent: r.diffPercent, tier: item.tier,
+      note: c.verdict === 'pass' ? '通过' : '差异 ' + r.diffPercent + '%（' + item.tier + ' 档门 ' + round2(c.maxDiffRatio * 100) + '%）' };
+  });
+  const count = (v) => items.filter((i) => i.verdict === v).length;
+  return {
+    total: items.length, pass: count('pass'), warn: count('warn'),
+    fail: count('fail'), missing: count('missing'),
+    ok: count('fail') === 0 && count('missing') === 0,
+    items,
+  };
+}
+
+module.exports = {
+  // 蓝图
+  extractBlueprintFromHtml, extractBlueprintFromScreenshotMeta, collectBlueprintScript,
+  compareBlueprints, boxIoU, normColor, normText,
+  // 像素门
+  decodePng, encodePng, comparePngBuffers, comparePngFiles,
+  checkTextConsistency, checkTextWithOcr, normalizeMasks,
+  // 冻结时间
+  freezeTimeScript,
+  // 视觉回归
+  DEFAULT_VIEWPORTS, THRESHOLD_TIERS, classifyDiffRatio,
+  baselinePaths, planVisualRegression, ensureBaselineDirs,
+  masksFromBlueprint, evaluateVisualRegression,
+};
