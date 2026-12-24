@@ -1,0 +1,41 @@
+px 0 6px">沧元用户ID</label>
+<input class="input" id="cangyuanAccountUserIdInput" type="text" inputmode="numeric" autocomplete="off" placeholder="用户ID（纯数字，个人资料里看）">
+<div id="cangyuanAccountMsg" style="margin-top:8px;font-size:13px"></div>
+<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn blue" type="button" id="cangyuanAccountSaveBtn">保存并验证</button><button class="btn small danger hidden" type="button" id="cangyuanAccountClearBtn">清除</button></div>
+</div>
+<div class="provider-key-box">
+<h5>漫小白 · 平台总余额 <span id="manxiaobaiAccountState">未配置（未填令牌）</span></h5>
+<p id="manxiaobaiAccountBalance">漫小白平台总余额：未填令牌</p>
+<label for="manxiaobaiAccountTokenInput" style="font-size:13px;font-weight:700;display:block;margin-bottom:6px">漫小白系统访问令牌</label>
+<input class="input" id="manxiaobaiAccountTokenInput" type="password" autocomplete="off" placeholder="系统访问令牌（不是 sk- 开头的生成 key）">
+<label for="manxiaobaiAccountUserIdInput" style="font-size:13px;font-weight:700;display:block;margin:10px 0 6px">漫小白用户ID</label>
+<input class="input" id="manxiaobaiAccountUserIdInput" type="text" inputmode="numeric" autocomplete="off" placeholder="用户ID（纯数字，个人资料里看）">
+<div id="manxiaobaiAccountMsg" style="margin-top:8px;font-size:13px"></div>
+<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn blue" type="button" id="manxiaobaiAccountSaveBtn">保存并验证</button><button class="btn small danger hidden" type="button" id="manxiaobaiAccountClearBtn">清除</button></div>
+</div>
+</div>
+<div class="login-step">
+<h4>成品文件夹与外部线路并发</h4><div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><button class="btn small" type="button" id="sideOutDirBtn">换成品文件夹</button><button class="btn small" type="button" id="sideOpenOutDirBtn">打开成品文件夹</button></div><p style="font-size:12.5px;color:var(--muted)">当前成品文件夹：<span class="output-dir-path">（未设置）</span></p>
+<label for="taskConcurrencyInput" style="font-size:13px;font-weight:700;display:block;margin:14px 0 6px">同时生成任务数（多条并行，1–30，默认 20，超出的自动排队）</label>
+<div style="display:flex;gap:8px;align-items:center">
+<input class="input" id="taskConcurrencyInput" type="number" min="1" max="30" step="1" value="20" style="max-width:120px">
+<button class="btn small" type="button" id="taskConcurrencySaveBtn">保存任务并发</button>
+</div>
+<label for="cangyuanConcurrencyInput" style="font-size:13px;font-weight:700;display:block;margin:14px 0 6px">外部线路同时生成段数（沧元/漫小白合计，1–30，默认 10）</label>
+<div style="display:flex;gap:8px;align-items:center">
+<input class="input" id="cangyuanConcurrencyInput" type="number" min="1" max="30" step="1" value="10" style="max-width:120px">
+<button class="btn small" type="button" id="cangyuanConcurrencySaveBtn">保存并发</button>
+</div>
+<p style="margin:6px 0 0;font-size:12.5px;color:var(--muted);line-height:1.55">同时提交几段就可能先预扣几段的钱，排队的段不预扣；提交前先看按钮上的预计总价。</p>
+</div>
+<p style="font-size:12.5px;color:var(--muted);margin:0;line-height:1.55">生成 key 的「保存并验证」只确认 key 能生成，验证不通过不会保存。平台总余额只认上方“平台总余额”区的系统访问令牌+用户ID：保存时先真查一次总余额，成功才保存并显示在顶栏 z/沧/漫三格；没填令牌的家顶栏显示「填令牌」，刷新失败会如实报原因（令牌失效/用户ID不对/连不上），保留上次数字时会明示是上次的。</p>
+</div>
+</dialog>
+
+
+<div class="toast" id="toast" role="status" popover="manual"></div>
+<script src="templates.js"></script>
+<script src="rev-binding.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
