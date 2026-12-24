@@ -1,0 +1,587 @@
+    return tailPath;
+    } catch (e) {
+      this.progress(task, '批量生成', pct, `第 ${i + 1}/${total} 段尾帧没取到（${String(e && e.message || e).slice(0, 60)}），下一段不用尾帧锚点继续，不影响生成…`);
+      return null;
+    }
+  }
+
+  async generateSegment(task, env, i, prevLastFrame) {
+    const { base, key, segsDir, refs, audioUrls, segments, lines } = env;
+    const modelKey = models.resolveModelKey(task);
+    const model = models.getModel(modelKey);
+    const sec = segments[i];
+    const segId = `u${String(i + 1).padStart(2, '0')}`;
+    const pctOf = () => (env.progressPct ? env.progressPct(i) : 12 + Math.round((i / segments.length) * 68));
+    // 幂等台账存盘必须严格：意图/任务号没落盘就提交，崩溃后无从对账
+    const save = () => {
+      if (!this.store) return;
+      if (this.store.saveTasksStrict) this.store.saveTasksStrict();
+      else if (this.store.saveTasks) this.store.saveTasks();
+    };
+    task.segmentTaskIds = task.segmentTaskIds || {};
+    task.segmentTaskMeta = task.segmentTaskMeta || {};
+    /* 状态机 + 幂等台账（job-state.js）：提交前先落意图（submitting +
+       幂等键 + 参数指纹），已有远程任务号只恢复轮询，终态失败清号后
+       新尝试，提交结果未知拦截待对账——都不靠散落字段猜状态。
+       指纹只用稳定参数（不含每次上传变的签名 URL/上一段末帧）。 */
+    const begin = jobState.beginAttempt(task, segId, {
+      provider: 'zzai', modelKey, seconds: sec, serverIdempotent: false,
+      existingRemoteTaskId: task.segmentTaskIds[segId] || '',
+      fingerprintPayload: {
+        provider: 'zzai', modelKey, seconds: sec, quality: task.quality || '',
+        ratio: task.ratio || '', line: (lines && lines[i]) || '',
+        script: task.script || '', kindPrompt: (task.kindData && task.kindData.prompt) || '',
+        files: task.files || {}, overrides: task.overrides || {},
+        changes: task.changes || null, genMode: task.genMode || '',
+      },
+    }, save);
+    if (begin.action === 'blocked') {
+      const e = new Error('第 ' + (i + 1) + ' 段已停下防重复扣费：' + begin.reason);
+      e.submitAmbiguous = !!begin.unknown;
+      e.jobBlocked = true;
+      throw e;
+    }
+    let taskId = begin.attempt.remoteTaskId || task.segmentTaskIds[segId] || null;
+    if (begin.action === 'resume' && taskId) {
+      task.segmentTaskIds[segId] = taskId;
+      task.segmentTaskMeta[segId] = { provider: 'zzai', modelKey, seconds: sec };
+      this.progress(task, '批量生成', pctOf(), `第 ${i + 1}/${segments.length} 段已有 zzai 任务号，恢复轮询不重复提交、不重复扣费…`);
+    } else {
+      if (begin.isNewAttempt) {
+        if (task.segmentReceipts) delete task.segmentReceipts[segId];
+        if (task.segmentRefChecks) delete task.segmentRefChecks[segId];
+        if (task.segmentRefDropped) delete task.segmentRefDropped[segId];
+      }
+      this.progress(task, '批量生成', pctOf(), `第 ${i + 1}/${segments.length} 段（${sec} 秒 · ${model.name}）生成中…`);
+      let images, prompt, videoUrls;
+      try {
+        ({ images, prompt, videoUrls } = await this.buildSegmentInputs(task, env, i, prevLastFrame));
+        fs.writeFileSync(path.join(segsDir, `${segId}_prompt.txt`), prompt, 'utf8');
+      } catch (e) {
+        jobState.markNotSubmitted(task, segId, e, save); // 还没发请求，不算结果未知
+        throw e;
+      }
+      let submit;
+      try {
+        submit = await zzai.submitVideo(base, key, {
+          modelKey, prompt, imageUrls: images, videoUrls: videoUrls || [], audioUrls,
+          seconds: sec, resolution: task.quality, ratio: task.ratio,
+          maxCost: task.maxCost || null,
+          roleImageCount: Math.min(9, ((env.refs && env.refs.roleList) || []).length, images.length),
+        });
+      } catch (e) {
+        const cls = jobState.classifySubmitError(e);
+        if (cls === 'rejected') {
+          jobState.markRejected(task, segId, e, save);
+          if (e.status === 402) throw new Error('余额不足（平台返回 402）：请先到 zzai.app 充值 10–20 元再重试本段，失败不扣费');
+        } else {
+          // 无响应/5xx：请求可能已到平台建了任务。台账落 unknown，
+          // 不自动重试、手动重试也先拦截对账，绝不盲目重提重复扣费。
+          jobState.markUnknown(task, segId, e, save);
+          e.submitAmbiguous = true;
+          e.message = String(e.message || e) + '（提交结果未知：请求可能已到 zzai 建了任务并扣费，已记入台账。先去 zzai 后台核对，确认没有后在任务详情点「已核对后台无此任务，允许重提」再重试）';
+        }
+        throw e;
+      }
+      taskId = submit.taskId;
+      task.currentTaskId = taskId;
+      task.segmentTaskIds[segId] = taskId;
+      task.segmentTaskMeta[segId] = { provider: 'zzai', modelKey, seconds: sec };
+      if (submit.receipt) {
+        task.segmentReceipts = task.segmentReceipts || {};
+        task.segmentReceipts[segId] = submit.receipt;
+      }
+      if (submit.verification) {
+        task.segmentRefChecks = task.segmentRefChecks || {};
+        task.segmentRefChecks[segId] = submit.verification;
+        if (submit.verification.dropped && submit.verification.dropped.length) {
+          task.segmentRefDropped = task.segmentRefDropped || {};
+          task.segmentRefDropped[segId] = submit.verification.note;
+        }
+      }
+      jobState.markSubmitted(task, segId, taskId, '', save); // 提交后立刻存档
+      /* 回执验参考：参考被平台丢弃先存档任务号再停下，同参数不
+         重复提交；改参数后指纹变化台账允许新尝试。 */
+      if (task.segmentRefDropped && task.segmentRefDropped[segId]) {
+        jobState.markBlocked(task, segId, task.segmentRefDropped[segId], save);
+        const e = new Error('第 ' + (i + 1) + ' 段' + task.segmentRefDropped[segId]);
+        e.jobBlocked = true;
+        throw e;
+      }
+      if (submit.verification) {
+        this.progress(task, '批量生成', pctOf(), `第 ${i + 1}/${segments.length} 段已提交 zzai；${submit.verification.note}…`);
+      }
+    }
+    const outFile = path.join(segsDir, `${segId}_${String(taskId).replace(/[^0-9A-Za-z_-]/g, '')}.mp4`);
+    let polled;
+    try {
+      polled = await zzai.pollVideo(base, key, taskId, modelKey,
+        (st) => this.progress(task, '批量生成', pctOf(), `第 ${i + 1}/${segments.length} 段：平台状态 ${st}…`),
+        () => this.isCancelled());
+    } catch (e) {
+      if (e && e.terminalFailure) {
+        // 终态失败：清存档任务号+台账转 terminal_failed，点重试新尝试
+        delete task.segmentTaskIds[segId]; delete task.segmentTaskMeta[segId];
+        if (task.segmentReceipts) delete task.segmentReceipts[segId];
+        if (task.segmentRefChecks) delete task.segmentRefChecks[segId];
+        if (task.segmentRefDropped) delete task.segmentRefDropped[segId];
+        if (task.currentTaskId === taskId) task.currentTaskId = '';
+        jobState.markTerminalFailure(task, segId, e, save);
+      } else {
+        jobState.markPolling(task, segId, save);
+      }
+      throw e; // 超时/网络/取消：保留任务号，恢复轮询
+    }
+    // 下载失败保留任务号：重试只重新轮询+下载，不重新生成不重复扣
+    jobState.markDownloading(task, segId, save);
+    const dlInfo = {};
+    await zzai.downloadFile(polled.url, outFile,
+      { downloadInfo: dlInfo, expectedDuration: sec });
+    recordSegmentDownload(task, segId, dlInfo);
+    if (!fs.existsSync(outFile) || fs.statSync(outFile).size <= 0) {
+      try { fs.unlinkSync(outFile); } catch { /* ignore */ }
+      throw new Error('第 ' + (i + 1) + ' 段成片下载下来是空文件，任务号已保留，点重试只重新下载、不重新生成');
+    }
+    task.segmentFiles = task.segmentFiles || {};
+    task.segmentFiles[segId] = outFile;
+    jobState.markSucceeded(task, segId, polled.cost, save);
+    return { segId, outFile, cost: polled.cost !== null && polled.cost !== undefined ? Number(polled.cost) : null };
+  }
+
+  /** v7.7 一起生成的一致性核对帧：每段生成完抽它的首帧存进任务目录
+   *  （segments/uXX_gen_first.jpg），用户打开任务文件夹就能逐段比对
+   *  人物/产品有没有漂移。只抽帧、不调接口、不花钱；抽不到不拦成片。
+   *  不做自动重跑（费用敏感，未经用户确认不自动多花钱）。 */
+  async snapshotSegmentFirstFrame(task, segsDir, segId, outFile) {
+    const framePath = path.join(segsDir, `${segId}_gen_first.jpg`);
+    try {
+      await media.extractFrame(outFile, framePath, 0.05);
+      task.segGenFirstFrames = task.segGenFirstFrames || {};
+      task.segGenFirstFrames[segId] = framePath;
+    } catch (e) { /* 核对帧抽不到不拦成片 */ }
+  }
+
+  /** v7.7 一起生成：所有段同时提交生成（并发上限 PARALLEL_CONCURRENCY，
+   *  超出的排队），不依赖上一段尾帧。每段参考图与锁定句在
+   *  buildSegmentInputs 里已做成逐段一致。失败口径与逐段相同：瞬时
+   *  失败重试一次、确定性错误不重试；某段最终失败时等其余在跑的段
+   *  跑完（已提交的段取消也退不了费），然后如实抛错指出哪几段失败，
+   *  绝不静默拼接缺段成片。已成功的段写入 segmentFiles，点重试时
+   *  断点续跑只补失败段、不重复计费。返回按原片顺序的 takes。 */
+  async runSegmentsParallel(task, env, doneSeg, segIdOf) {
+    const { segments, segsDir } = env;
+    const total = segments.length;
+    const takes = new Array(total).fill(null);
+    const failures = [];
+    let completed = 0;
+    const overallPct = () => 12 + Math.round((completed / total) * 68);
+    env.progressPct = overallPct;
+    const pending = [];
+    for (let i = 0; i < total; i++) {
+      if (doneSeg(i)) {
+        takes[i] = task.segmentFiles[segIdOf(i)];
+        completed++;
+        this.progress(task, '批量生成', overallPct(), `第 ${i + 1}/${total} 段已完成，断点续跑跳过，不重复生成、不重复计费…`);
+        if (!(task.segGenFirstFrames && task.segGenFirstFrames[segIdOf(i)])) {
+          await this.snapshotSegmentFirstFrame(task, segsDir, segIdOf(i), takes[i]);
+        }
+      } else {
+        pending.push(i);
+      }
+    }
+    task.progress = overallPct();
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < pending.length) {
+        if (this.isCancelled()) return;
+        const i = pending[cursor++];
+        const segId = segIdOf(i);
+        let gen = null, lastErr = null;
+        for (let attempt = 0; attempt < SEGMENT_MAX_ATTEMPTS; attempt++) {
+          try { gen = await this.generateSegment(task, env, i, null); break; }
+          catch (e) {
+            lastErr = e;
+            if (attempt + 1 < SEGMENT_MAX_ATTEMPTS && shouldAutoRetrySegment(task, segId, e) && !this.isCancelled()) {
+              const delay = backoff.backoffDelay(attempt, { baseMs: 10000, capMs: 60000, retryAfterMs: e.retryAfterMs || 0 });
+              this.progress(task, '批量生成', overallPct(), `第 ${i + 1}/${total} 段遇到瞬时失败（${String((e && e.message) || e).slice(0, 50)}），${Math.round(delay / 1000)} 秒后退避重试（第 ${attempt + 1} 次，不重复提交）…`);
+              await sleep(delay);
+              continue;
+            }
+            break;
+          }
+        }
+        completed++;
+        task.progress = overallPct();
+        if (!gen) {
+          failures.push({ i, error: lastErr });
+          this.progress(task, '批量生成', overallPct(), `第 ${i + 1}/${total} 段生成失败：${String((lastErr && lastErr.message) || lastErr).slice(0, 80)}`);
+          continue;
+        }
+        const { outFile, cost } = gen;
+        recordSegmentSpent(task, segId, cost);
+        takes[i] = outFile;
+        task.segmentFiles[segId] = outFile;
+        this.progress(task, '批量生成', overallPct(), `第 ${i + 1}/${total} 段已完成（一起生成，已完成 ${completed}/${total} 段）…`);
+        await this.snapshotSegmentFirstFrame(task, segsDir, segId, outFile);
+      }
+    };
+    const workers = [];
+    for (let w = 0; w < Math.min(PARALLEL_CONCURRENCY, pending.length); w++) workers.push(worker());
+    await Promise.all(workers);
+    if (this.isCancelled()) throw new Error('已取消');
+    if (failures.length) {
+      failures.sort((a, b) => a.i - b.i);
+      const list = failures.map((f) => '第 ' + (f.i + 1) + ' 段（' + String((f.error && f.error.message) || f.error).slice(0, 80) + '）').join('、');
+      throw new Error('一起生成有 ' + failures.length + ' 段失败：' + list + '。已成功的段已保存，点重试只补失败段、不重复计费。');
+    }
+    return takes;
+  }
+
+
+  /** ⑦⑧ 裁切 + 装配。takes 按段顺序，targetDuration = 原片时长（秒）。
+   *  MiniMax 分段只能是 5/10/15 秒，末段补齐后生成总长可能比原片多不到 5 秒：
+   *  装配后成品如果比原片长，就把尾部多余部分剪掉（media.trimToDuration），
+   *  让成品总时长等于原片时长；短了不补（静音裁切吃掉的部分不拉长）。
+   *  返回 { finalPath, duration, trimmed, cutSec } */
+  /** 1:1开关真处理：字幕/水印去除走本机逐帧补画；音色+音乐保持回贴原声。
+   * 音色自动匹配/去音乐靠模型生成（提示词+参考音频），本机不做假分离。 */
+  async postProcessSwitches(task, finalPath) {
+    const set = (task.kindData && task.kindData.r11Set) || null;
+    if (!set || task.kind !== 'r11') {
+      media.applyPostProcessState(task, { rawSaved: task.rawSaved !== false, skipped: true, reason: 'no-r11-switches' });
+      return finalPath;
+    }
+    // v7.15.21 无损拉片：字幕/水印开关是生成提示词指令（原站默认AI去除），
+    // 本机后处理不再自动跑；仅用户手动触发（manualPostProcess）才处理并另存。
+    if (!task.manualPostProcess) {
+      const st = media.applyPostProcessState(task, { rawSaved: true, skipped: true, reason: 'not-triggered' });
+      task.switchPostProcessed = { subtitle: set.subtitle, watermark: set.watermark, voice: set.voice, bgm: set.bgm,
+        rawSaved: st.rawSaved, postProcessed: false, skipped: true,
+        note: '拉片无损直存平台原片（rawSaved 合法完成）；字幕/水印为生成时AI去除指令，本机后处理 skipped，未复制原文件冒充后处理完成' };
+      return finalPath;
+    }
+    const modes = [];
+    if (set.subtitle === 'remove') modes.push('subtitle');
+    if (set.watermark === 'remove') modes.push('watermark');
+    const wantOrigAudio = set.voice === 'keep' && set.bgm === 'keep' && task.files && task.files.video;
+    if (!modes.length && !wantOrigAudio) {
+      media.applyPostProcessState(task, { rawSaved: true, skipped: true, reason: 'nothing-to-process' });
+      return finalPath; // 无后处理：原文件真无损，不复制不检测、不冒充 postProcessed
+    }
+    /* 手动后处理另存：处理件写 -postprocessed 文件，平台原片直存件
+       原样保留；跳过/QC回滚删处理件、回直存件，状态 skipped。 */
+    const postPath = finalPath.replace(/\.mp4$/i, '') + '-postprocessed.mp4';
+    let cur = postPath;
+    const notes = [];
+    let modified = false;
+    const prePost = finalPath;
+    try { await fs.promises.copyFile(finalPath, postPath); } catch {}
+    const swapIn = async (fn, suffix, label) => {
+      const out = cur.replace(/\.mp4$/i, '') + suffix + '.mp4';
+      try { fs.unlinkSync(out); } catch {} // 清残留，防把旧文件当本次输出换入
+      try {
+        const r = await fn(out);
+        if (r && r.skipped) {
+          notes.push(label + (r.reason === 'no-detector'
+            ? '未处理（本机无文字检测/修复引擎），已保留原画质不重编码'
+            : '未检测到，已保留原画质不重编码'));
+          try { fs.unlinkSync(out); } catch {}
+        } else if (fs.existsSync(out) && fs.statSync(out).size > 0) {
+          try { fs.unlinkSync(cur); } catch {}
+          fs.renameSync(out, cur);
+          modified = true;
+          if (r && r.engine) notes.push(label + '引擎 ' + r.engine + '（一次编码 crf14）');
+        } else notes.push(label + '未处理（无输出）');
+      } catch (e) {
+        notes.push(label + '后处理失败已保留成片：' + String(e.message || e).slice(0, 80));
+        try { fs.unlinkSync(out); } catch {}
+      }
+    };
+    if (modes.length) {
+      const label = modes.length > 1 ? '去字幕+去水印' : (modes[0] === 'subtitle' ? '去字幕' : '去水印');
+      this.progress(task, label, 95, '本机检测文字区域，检测到才修复（双开关合并一次编码）…');
+      // 双开关一次 removeTextInpaintMulti：旧版去字幕、去水印各整片重编
+      // 一次（默认双开=两次编码），是官网清晰、客户端糊的主因。
+      await swapIn((out) => media.removeTextInpaintMulti(cur, out, { modes }), '-notext', label);
+    }
+    if (wantOrigAudio) {
+      this.progress(task, '回贴原声', 97, '音色与背景音乐保持：回贴原片音轨（画面 copy 不重编码）…');
+      await swapIn((out) => media.muxOriginalAudio(cur, task.files.video, out), '-origaudio', '回贴原声');
+    }
+    let qcBad = false;
+    if (modified && fs.existsSync(prePost)) {
+      try {
+        const qc = await qualityCheck.compareAligned(prePost, cur); // 对齐全帧+时长/帧数门
+        task.qualityCheck = qc; notes.push(qc.note);
+        if (qc.level === 'bad') qcBad = true;
+      } catch {}
+    } else if (!modified) {
+      notes.push('后处理未改动文件，保留官网原画质');
+    }
+    const done = modified && !qcBad;
+    if (!done) { try { fs.unlinkSync(postPath); } catch {} }
+    const st = media.applyPostProcessState(task, done
+      ? { rawSaved: true, postProcessed: true, skipped: false, reason: 'manual-post-processed' }
+      : { rawSaved: true, skipped: true, reason: qcBad ? 'qc-rollback' : 'skipped-no-change' });
+    if (done) task.postProcessedPath = postPath;
+    task.switchPostProcessed = { subtitle: set.subtitle, watermark: set.watermark, voice: set.voice, bgm: set.bgm,
+      rawSaved: st.rawSaved, postProcessed: st.postProcessed, skipped: st.skipped,
+      note: [(set.bgm === 'remove' ? '去背景音乐靠模型生成，本机无音源分离' : ''), ...notes].filter(Boolean).join('；') };
+    return done ? postPath : finalPath;
+  }
+  async trimAndAssemble(task, takes, qcDir, targetDuration) {
+    jobState.assertNoUnknownForAssemble(task); // B1 结果未知不拼接
+    // 成片文件夹：不存在就创建，不可写就回落到默认文件夹，成片不丢
+    const chk = this.store.ensureOutputDir ? this.store.ensureOutputDir() : { ok: true, dir: this.store.outputDir, fellBack: false };
+    if (!chk.ok) throw new Error('成片文件夹不可用（' + (chk.error || '不可写') + '）：请在配置弹窗点「换成品文件夹」重新选一个能写入的文件夹再生成');
+    const outDir = chk.dir;
+    const fellBack = !!chk.fellBack;
+    const isR11 = task.kind === 'r11'; // v7.15.21 1:1复刻线无损：不裁头尾/不变速/不重编码
+    this.progress(task, isR11 ? '无损拉片' : '能量谷裁切', 84, isR11
+      ? '1:1复刻无损直存平台原片，不裁头尾、不重编码…'
+      : '按 -28dBFS 能量谷分析静音头尾（只分析不编码）…');
+    const plans = [];
+    for (let i = 0; i < takes.length; i++) {
+      if (this.isCancelled()) throw new Error('已取消');
+      const segId = `u${String(i + 1).padStart(2, '0')}`;
+      fs.mkdirSync(path.join(qcDir, segId), { recursive: true });
+      if (isR11) { plans.push(null); continue; }
+      const override = task.overrides && task.overrides[segId] !== undefined ? task.overrides[segId] : null;
+      plans.push(await media.planTrim(takes[i], override));
+    }
+    this.progress(task, '装配成片', 92, takes.length > 1
+      ? '接缝 0.12 秒交叉溶解，裁切+拼接合并一次编码、保原分辨率原帧率…'
+      : '单段成片：无需处理时直接保存官网原文件（真无损）…');
+    const safeName = (task.name || '复刻成片').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || '复刻成片';
+    let finalPath = path.join(outDir, `${safeName}_${task.id.slice(-6)}.mp4`);
+    // 裁切+装配+裁尾至多一次编码；单段无处理零编码复制原文件。
+    // 旧链 trimTake 编码→assemble 降档编码→trimToDuration 再编码，
+    // 单段 Muse Video 2.0 也被重编多次，是成片糊的主因。
+    const assembled = await media.assemblePlanned(takes, plans, finalPath, { targetDuration: isR11 ? 0 : targetDuration });
+    task.assembleEncodes = assembled.encodes;
+    task.assembleCopiedOriginal = !!assembled.copied;
+    // v7.15.21 单段零后处理逐字节SHA门：不一致回滚直拷原片
+    if (takes.length === 1 && assembled.copied) {
+      const crypto = require('crypto');
+      const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+      try {
+        task.losslessSha = sha(finalPath);
+        task.losslessVerified = task.losslessSha === sha(takes[0]);
+        if (!task.losslessVerified) { fs.copyFileSync(takes[0], finalPath); task.losslessSha = sha(finalPath); task.losslessVerified = true; }
+      } catch { task.losslessVerified = false; }
+    }
+    // 成片一落盘先记 outputPath/outputDirUsed 并存档：后面 probe/后处理
+    // 就算被关/崩，重启也能凭 outputPath 或 id 后缀直接认领，不再 waiting
+    // 无预览无下载、点拉取又联网重装配（2026-12-19 卡死根因）。
+    task.outputPath = finalPath;
+    task.outputDirUsed = outDir;
+    try { if (this.store.saveTasks) this.store.saveTasks(); } catch { /* 存档失败不拦成片，重启靠后缀扫描认领 */ }
+    const fallbackDur = targetDuration || (Array.isArray(task.segments) ? task.segments.reduce((a, n) => a + (Number(n) || 0), 0) : 0);
+    let finalInfo = (await probeVideoWithTimeout(finalPath)) || { duration: fallbackDur };
+    /* M3/A2 两档质检门：单段直存 SHA+时长/帧数/码率对齐；多段
+       各段原片 SHA 记录+总时长/总帧数对齐、不设码率相等硬门。
+       错位/裁帧样本在此拦下不标成功（段文件保留，可重装配）。 */
+    {
+      const segInfos = [];
+      for (const t of takes) segInfos.push((await probeVideoWithTimeout(t)) || {});
+      const segShas = takes.map((t) => { try { return media.sha256File(t); } catch { return ''; } });
+      task.segmentShas = segShas;
+      const plannedDur = takes.map((_, i) => {
+        const pl = plans && plans[i];
+        return pl && pl.needsTrim ? Math.max(0.1, pl.end - pl.head) : (segInfos[i].duration || 0);
+      });
+      let expectedDuration = plannedDur.reduce((a, b) => a + b, 0);
+      if (assembled.encodes > 0 && takes.length > 1) expectedDuration -= 0.12 * (takes.length - 1);
+      if (assembled.trimmed && targetDuration) expectedDuration = Number(targetDuration);
+      const fps0 = (segInfos[0] && segInfos[0].fps) || finalInfo.fps || 24;
+      const expectedFrameCount = Math.round(expectedDuration * fps0);
+      let gate;
+      if (takes.length === 1 && assembled.copied) {
+        let outSha = '';
+        try { outSha = media.sha256File(finalPath); } catch { /* gate 判缺失 */ }
+        gate = qualityCheck.singleSegmentGate({ ref: segInfos[0], out: finalInfo, refSha: segShas[0], outSha });
+      } else if (takes.length > 1) {
+        gate = qualityCheck.multiSegmentGate({
+          segments: segInfos.map((info, i) => ({ ...info, sha256: segShas[i],
+            duration: plannedDur[i], frameCount: Math.round(plannedDur[i] * (info.fps || fps0)) })),
+          out: finalInfo, expectedDuration, expectedFrameCount,
+          durationTolerance: Math.max(0.5, takes.length * 0.2),
+          frameTolerance: Math.max(4, takes.length * 3),
+        });
+      } else {
+        gate = qualityCheck.assemblyGate(segInfos[0] || {}, finalInfo,
+          { expectedDuration, expectedFrameCount });
+      }
+      task.qualityGate = gate;
+      task.assemblyGate = gate;
+      if (gate.level === 'bad') {
+        throw new Error(gate.note + '。段文件已保留，未标成功；请检查段文件后重新装配，不重复生成、不重复扣费');
+      }
+      const rawSaved = !!assembled.copied;
+      media.applyPostProcessState(task, { rawSaved, skipped: true,
+        reason: rawSaved ? 'raw-saved' : 'assembled-encoded' });
+      task.rawOutputPath = finalPath;
+    }
+    const trimmed = !!assembled.trimmed, cutSec = assembled.cutSec || 0;
+    if (trimmed) this.progress(task, '装配成片', 94, `生成总长多出 ${cutSec} 秒，已在同一次编码内按原片 ${Number(targetDuration).toFixed(1)} 秒裁切，成品与原片等长…`);
+    finalPath = await this.postProcessSwitches(task, finalPath);
+    task.outputPath = finalPath;
+    /* 判官团七维质检骨架：成片后挂空报告（七维未评），逐段看片填分
+       后 summarizeReport 汇总只重做坏段。已有报告且段数一致不覆盖
+       已填分数。未评不伪造通过，needsRedo 仍以人工/判官结论为准。 */
+    task.judgeReport = judgePanel.ensureJudgeReport(task.judgeReport, {
+      taskId: task.id, segments: (task.segments && task.segments.length === takes.length) ? task.segments : takes.map(() => null),
+    });
+    finalInfo = (await probeVideoWithTimeout(finalPath)) || finalInfo;
+    task.outputDirFellBack = fellBack;
+    task.outputDirUsed = outDir;
+    task.trimmedToOriginal = trimmed;
+    task.trimCutSec = cutSec;
+    return { finalPath, duration: finalInfo.duration, fellBack, outputDir: outDir, trimmed, cutSec };
+  }
+
+  /** 外部复刻上下文：分段/任务号/段文件口径统一。已有远程任务号或段文件时
+   * 保留提交当时的分段，绝不因重启后时长口径变化把任务号对错段。 */
+  externalContext(task) {
+    const settings = (this.store && this.store.settings) || {};
+    const modelKey = task.kind === 'swap' && !task.modelKey ? 'cangyuan-omni' : models.resolveModelKey(task);
+    const model = models.getModel(modelKey);
+    const provider = model.provider;
+    const providerName = provider === 'manxiaobai' ? '漫小白' : provider === 'zzai' ? 'zzai' : provider === 'liangzi86318' ? '86318量子跃迁' : '沧元';
+    const providerModule = provider === 'manxiaobai' ? manxiaobai : provider === 'zzai' ? zzaiCharswap : provider === 'liangzi86318' ? liangzi86318 : cangyuan;
+    const providerKey = this.store && this.store.getProviderKey
+      ? this.store.getProviderKey(provider, model.group)
+      : (provider === 'cangyuan' && model.group === 'video' ? (settings.cangyuanVideoApiKey || settings.cangyuanApiKey || '') : '');
+    task.segmentFiles = task.segmentFiles || {};
+    task.segmentTaskIds = task.segmentTaskIds || {};
+    task.segmentRequestIds = task.segmentRequestIds || {};
+    task.segmentSpent = task.segmentSpent || {};
+    const stored = Array.isArray(task.segments) && task.segments.length && task.segments.every((n) => Number(n) > 0)
+      ? task.segments.map(Number) : null;
+    const hasProgress = Object.values(task.segmentFiles).some(Boolean)
+      || Object.values(task.segmentTaskIds).some(Boolean)
+      || Object.values(task.attemptLedger || {}).some((r) => r && r.remoteTaskId);
+    const duration = Number(task.effDuration || task.sourceDuration || (stored ? stored.reduce((a, b) => a + b, 0) : 0)) || 0;
+    const plan = duration ? models.planExternalSegments(modelKey, duration) : null;
+    const segments = (stored && hasProgress) ? stored : ((plan && plan.segmentSeconds) || stored || []);
+    const dir = path.join(this.store.tasksDir, task.id);
+    const segsDir = path.join(dir, 'segments');
+    const qcDir = path.join(dir, 'qc');
+    fs.mkdirSync(segsDir, { recursive: true });
+    fs.mkdirSync(qcDir, { recursive: true });
+    const segIdOf = (i) => `u${String(i + 1).padStart(2, '0')}`;
+    const segCost = (i) => model.billingType === 'perSecond'
+      ? Math.round(Math.max(segments[i] || 0, model.secondsMin || 1) * model.pricePerSecond * 100) / 100
+      : Number(model.unitPrice || 0);
+    const ctx = {
+      settings, modelKey, model, provider, providerName, providerModule, providerKey,
+      duration, plan, segments, dir, segsDir, qcDir, segIdOf, segCost,
+      saveStrict: () => {
+        if (this.store.saveTasksStrict) this.store.saveTasksStrict();
+        else if (this.store.saveTasks) this.store.saveTasks();
+      },
+    };
+    ctx.doneSeg = (i) => {
+      const f = task.segmentFiles[segIdOf(i)];
+      try { return !!(f && fs.existsSync(f) && fs.statSync(f).size > 0); } catch { return false; }
+    };
+    ctx.remoteIdOf = (i) => {
+      const segId = segIdOf(i);
+      const rec = task.attemptLedger && task.attemptLedger[segId];
+      if (rec && rec.state === 'blocked') return '';
+      return task.segmentTaskIds[segId] || (rec && rec.remoteTaskId) || '';
+    };
+    if (segments.length) {
+      task.segments = segments;
+      task.modelKey = modelKey;
+      task.model = model.name;
+      const planMatches = plan && plan.segmentSeconds.length === segments.length
+        && plan.segmentSeconds.every((n, i) => n === segments[i]);
+      const genCost = planMatches ? plan.cost
+        : Math.round(segments.reduce((a, _s, i) => a + segCost(i), 0) * 100) / 100;
+      /* 框架拆解费并入总价：拆解在建任务时已发生（约 ¥0.20 一次
+         共用），旧版这里把 estCost 覆盖成纯生成费，总价少报。
+         剩余费用闸门只算生成费（拆解费已付），见 runExternal。 */
+      const kd = task.kindData || {};
+      const decompExecuted = task.kind === 'frame'
+        && (kd.decomposeExecuted === true || String(kd.decomposeNote || '').includes('真拆解'));
+      const feeBd = tplDecompose.decomposeFeeBreakdown({
+        executed: decompExecuted, copies: kd.copyTotal || kd.count || 1 });
+      const frameFee = feeBd.perCopy;
+      task.decomposeFeeEst = frameFee;
+      task.decomposeFeeBreakdown = feeBd;
+      ctx.genCost = genCost;
+      task.estCost = Math.round((genCost + frameFee) * 100) / 100;
+    }
+    return ctx;
+  }
+
+  /** 凭已存远程任务号对账一段：完成就下载落盘，未完成只报状态。
+   * 这是只读查询+下载，绝不提交新任务；参数/提示词后来改过也不拦截，
+   * 因为平台上那条已经提交并可能已扣费，拉回来才是防重复扣费。 */
+  async recoverExternalSegment(task, ctx, i, opts) {
+    const o = opts || {};
+    const segId = ctx.segIdOf(i);
+    if (ctx.doneSeg(i)) return { state: 'done', i, file: task.segmentFiles[segId], already: true };
+    const remoteId = ctx.remoteIdOf(i);
+    if (!remoteId) return { state: 'missing', i };
+    const rec = task.attemptLedger && task.attemptLedger[segId];
+    if (rec && rec.state === 'blocked') return { state: 'blocked', i, error: rec.lastError || '该段已被本地拦截' };
+    const safeLedger = (fn) => { try { fn(); } catch { /* 成片文件事实优先，台账异常不拦拉取 */ } };
+    this.progress(task, '对账拉取', 20 + Math.round((i / Math.max(1, ctx.segments.length)) * 60),
+      `第 ${i + 1}/${ctx.segments.length} 段已有${ctx.providerName}任务号，正在对账查状态（不重复提交、不重复扣费）…`);
+    // 状态查询是只读 GET：硬超时放弃等待（底层请求迟到也不改状态），
+    // 绝不让一次慢网络把对账/界面拖到“未响应”；任务号保留可再点拉取。
+    let st = await withTimeout(
+      () => ctx.providerModule.fetchSegmentStatus(ctx.providerKey, remoteId, { modelKey: ctx.modelKey, cost: ctx.segCost(i) }),
+      o.statusTimeoutMs || RECONCILE_STATUS_TIMEOUT_MS,
+      ctx.providerName + '对账查状态');
+    if (!st.done && !st.failed && o.poll) {
+      // 用户手动点拉取/开始：继续等同一条远程任务，不上传参考素材、不重提。
+      // 轮询本身有总超时（平台模块内），这里再加心跳进度防“像卡死”。
+      try {
+        const polled = await withHeartbeat(() => ctx.providerModule.pollSegment(ctx.providerKey, remoteId,
+          (status, prog) => this.progress(task, '对账拉取', 30, `第 ${i + 1}/${ctx.segments.length} 段：${ctx.providerName}状态 ${status}${prog !== undefined && prog !== null ? ' ' + prog + '%' : ''}，等同一条任务出片…`),
+          () => this.isCancelled(), { modelKey: ctx.modelKey, cost: ctx.segCost(i) }),
+          o.heartbeatMs || 15000,
+          (sec) => this.progress(task, '对账拉取', 30, `第 ${i + 1}/${ctx.segments.length} 段：等同一条${ctx.providerName}任务出片中（已等 ${sec} 秒，未重复提交，可切到其他页面）…`));
+        st = { ...st, ...polled, done: true, failed: false, status: 'completed' };
+      } catch (e) {
+        if (e && e.terminalFailure) st = { ...st, failed: true, status: e.statusText || 'failed', error: e.message };
+        else throw e;
+      }
+    }
+    if (st.failed) {
+      const msg = st.error ? (typeof st.error === 'string' ? st.error : (st.error.message || JSON.stringify(st.error).slice(0, 200))) : '平台返回失败';
+      const err = new Error(ctx.providerName + '第 ' + (i + 1) + ' 段生成失败（失败退款以平台账单为准）：' + msg);
+      err.terminalFailure = true; err.taskId = remoteId; err.statusText = st.status;
+      delete task.segmentTaskIds[segId];
+      delete task.segmentRequestIds[segId];
+      if (task.segmentReceipts) delete task.segmentReceipts[segId];
+      if (task.segmentRefChecks) delete task.segmentRefChecks[segId];
+      if (task.currentTaskId === remoteId) task.currentTaskId = '';
+      safeLedger(() => jobState.markTerminalFailure(task, segId, err, ctx.saveStrict));
+      ctx.saveStrict();
+      return { state: 'failed', i, status: st.status, progress: st.progress, error: err.message, terminalError: err };
+    }
+    if (!st.done) {
+      safeLedger(() => {
+        if (rec && rec.state === 'submitting') jobState.markSubmitted(task, segId, remoteId, '', null);
+        jobState.markPolling(task, segId, ctx.saveStrict);
+      });
+      return { state: 'pending', i, status: st.status || 'pending', progress: st.progress };
+    }
+    if (!st.url && !st.needsAuthDownload) {
+      throw new Error(ctx.providerName + '第 ' + (i + 1) + ' 段已完成但接口没返回成片地址，任务号已保留，稍后点拉取成片再试（不重复提交）');
+    }
+    const outFile = path.join(ctx.segsDir, `${segId}_${String(remoteId).replace(/[^0-9A-Za-z_-]/g, '')}.mp4`);
+    safeLedger(() => {
+      if (rec && rec.state === 'submitting') jobState.markSubmitted(task, segId, remoteId, '', null);
+      jobState.markDownloading(task, segId, ctx.saveStrict);
+    });
+    this.progress(task, '对账拉取', 80, `第 ${i + 1}/${ctx.segments.length} 段已完成，正在下载成片到本机…`);
+    // 下载写文件不能用 race 超时放弃（后台还会继续写、重试并发写会损坏），
+    // 靠下载模块自身超时 + 这里的心跳进度让界面一直有反馈。
+    const dlInfo = {};
+    await withHeartbeat(
+      () => (st.needsAuthDownload && ctx.provi
