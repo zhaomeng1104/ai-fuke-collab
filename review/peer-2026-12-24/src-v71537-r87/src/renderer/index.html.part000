@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 批量复刻</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="home-active">
+<button type="button" class="theme-btn" id="themeBtn" aria-label="切换深色 / 浅色主题" title="切换深色 / 浅色"></button>
+<header class="topbar">
+<div class="topbar-inner">
+<span class="topbar-brand">AI 批量复刻</span>
+<span style="display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto">
+<span id="topBalances" class="bal-box" role="group" aria-label="三家平台总余额：z 是 zzai、沧是沧元、漫是漫小白"></span>
+<button type="button" class="pill bal-refresh-btn" id="topRefreshBalBtn" aria-label="刷新平台总余额" title="刷新平台总余额：用已填的系统访问令牌+用户ID重新向 zzai / 沧元 / 漫小白读取三家平台总余额"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M21 3.5v5h-5"/></svg></button>
+<button type="button" class="pill" id="checkUpdateBtn" title="检查客户端新版本">检查更新</button>
+<button type="button" class="pill" id="apiPillBtn" title="点击配置 zzai / 沧元 / 漫小白 API Key 与平台总余额账户令牌"><span class="dot" id="apiDot"></span> <span id="apiPillText">API Key：未配置（点此配置）</span></button>
+</span>
+</div>
+</header>
+
+<div class="announce-bar" id="announceBar" role="status"><div class="announce-inner"><span class="announce-text">更新：【长视频生成--单次生成直出5-165秒】【视频编辑--可对视频指定片段进行内容修改/错误修复】【视频延长--可对视频延长续写5-160秒】</span><button type="button" class="announce-close" id="announceCloseBtn" aria-label="关闭公告" title="关闭公告">✕</button></div></div>
+<div id="pollNotice" class="poll-notice hidden" role="status"></div>
+<div class="shell">
+<aside class="side" id="sideNav" aria-label="主菜单">
+<div class="side-logo">AI 批量复刻</div>
+<button type="button" class="side-item home-item" data-nav="home"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1H10v-6h4v6h3.5a1 1 0 0 0 1-1V9.5"/></svg>首页</button>
+<div class="side-group" data-group="gVideo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/></svg>视频<span class="chev">⌃</span></div>
+<div class="side-items" id="gVideo">
+<button type="button" class="side-item" data-nav="gen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5z"/></svg>视频生成</button>
+<button type="button" class="side-item" data-nav="tpl"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1.2 12a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8L5 8z"/><path d="M8.5 10.5V6.5a3.5 3.5 0 0 1 7 0v4"/></svg>模板生视频</button>
+<button type="button" class="side-item" data-nav="prod"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9.5" cy="20" r="1.3"/><circle cx="17" cy="20" r="1.3"/><path d="M3 3.5h2.2l2.3 11.5h10.6l1.9-8H6"/></svg>商品生视频</button>
+<button type="button" class="side-item" data-nav="r11"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11.5" height="11.5" rx="2"/><path d="M5.5 15h-1a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2H12a2 2 0 0 1 2 2v1"/></svg>视频复刻[1:1]</button>
+<button type="button" class="side-item" data-nav="frame"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9.5 5L12 13 2.5 8z"/><path d="M2.5 12.5L12 17.5l9.5-5"/><path d="M2.5 17L12 22l9.5-5" transform="translate(0,-4.5)"/></svg>视频复刻[框架]</button>
+<button type="button" class="side-item" data-nav="edit">视频编辑</button>
+<button type="button" class="side-item" data-nav="extend">视频延长</button>
+<button type="button" class="side-item" data-nav="rev"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>视频反推</button>
+<button type="button" class="side-item" data-nav="enh"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12.5" rx="2"/><path d="M9.5 20.5h5M12 17v3.5"/></svg>画质提升</button>
+<button type="button" class="side-item" data-nav="swap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.8-2.8 2.9-4.2 5.5-4.2 1.2 0 2.3.3 3.2.9"/><path d="M15.5 4.5h5M18 2l2.5 2.5L18 7"/><path d="M20.5 14.5h-5M18 12l-2.5 2.5L18 17"/></svg>角色替换</button>
+<button type="button" class="side-item" data-nav="wm"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5c2.8 3.4 5.5 6.6 5.5 10a5.5 5.5 0 1 1-11 0c0-3.4 2.7-6.6 5.5-10z"/><path d="M4 4l16 16"/></svg>去水印</button>
+<button type="button" class="side-item" data-nav="sub"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M7 12h4M7 15.5h7M14 12h3"/></svg>去字幕</button>
+</div>
+<div class="side-group" data-group="gAsset"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8L12 4l8.5 4v8L12 20l-8.5-4z"/><path d="M3.5 8L12 12l8.5-4M12 12v8"/></svg>资产<span class="chev">⌃</span></div>
+<div class="side-items" id="gAsset">
+<button type="button" class="side-item" data-nav="videos"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>视频管理</button>
+<button type="button" class="side-item" data-nav="pubtpl"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4.5L20 8.5a2.1 2.1 0 0 0-3-3L5.5 17z"/><path d="M13.5 6.5l3 3"/></svg>发布模板</button>
+<button type="button" class="side-item" data-nav="tplmgr"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 6h12M8.5 12h12M8.5 18h12"/><circle cx="4" cy="6" r="1.1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1.1" fill="currentColor" stroke="none"/></svg>模板管理</button>
+<button type="button" class="side-item" data-nav="funds"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8v-13"/><path d="M4.5 12c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8"/></svg>资金明细</button>
+<button type="button" class="side-item" data-nav="power"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7.5h13l-3.5-3.5M20 16.5H7l3.5 3.5"/></svg>兑换算力</button>
+</div>
+</aside>
+<main class="wrap">
+
+
+
+
+<!-- ============ 首页 · 超级编导（2026-12-17 同步原站首页改版） ============ -->
+<section id="homePanel" aria-labelledby="homeTitle">
+<h2 id="homeTitle" class="hidden">首页 · 超级编导</h2>
+<div class="sd-wrap">
+<div class="sd-card">
+<div class="sd-pill">AI SUPER DIRECTOR · 超级编导</div>
+<h3 class="sd-title">用大白话说出你的<span class="sd-grad">需求与想法</span></h3>
+<p class="sd-sub">AI帮你生成提示词，一键出片</p>
+<div class="sd-console">
+<div class="sd-head">
+<span class="sd-head-t">超级编导控制台</span>
+<div class="sd-mode" role="group" aria-label="推广类型">
+<button type="button" class="active" data-sd-mode="prod">商品推广</button>
+<button type="button" data-sd-mode="factory">工厂 / 门店推广</button>
+</div>
+<span class="sd-len" role="group" aria-label="视频长度"><button type="button" class="active" data-sd-len="short">短视频</button><button type="button" data-sd-len="long">长视频</button></span><button type="button" class="sd-model" data-model-field="sd" id="sdModelBtn" title="选择生成模型"><span id="sdModelName">沧元 Muse Video 2.0</span><span class="sd-chev">▾</span></button>
+</div>
+<div class="sd-cols">
+<div>
+<div class="sd-lab-row">
+<span class="sd-lab"><span id="sdMatLab">商品素材</span><span class="sd-req">*</span></span>
+<span class="sd-tag" id="sdQuota">剩9图0视1音</span>
+<span class="sd-tag blue" id="sdFaceTag">支持人脸</span>
+<button type="button" class="sd-fix-btn" id="sdFixBtn" aria-expanded="false" aria-controls="sdFixArea">固定人物 / 场景</button>
+</div>
+<div class="sd-fix hidden" id="sdFixArea">
+<div class="sd-fix-row"><span>固定人物 / 场景 <span class="sd-chev">▾</span></span><button type="button" class="link-btn" id="sdFixHowBtn">如何使用？</button></div>
+<div class="sd-fix-boxes">
+<div>
+<label class="sd-drop small" id="sdPersonPick" tabindex="0" role="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.6"/><path d="M5 20c1.2-3.4 3.8-5 7-5s5.8 1.6 7 5"/></svg><span>添加人物</span></label>
+<div class="sd-thumbs" id="sdPersonThumbs"></div>
+</div>
+<div>
+<label class="sd-drop small" id="sdScenePick" tabindex="0" role="button"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.6"/><path d="M21 16l-5-5-9 9"/></svg><span>添加场景</span></label>
+<div class="sd-thumbs" id="sdSceneThumbs"></div>
+</div>
+</div>
+</div>
+<label class="sd-drop" id="sdMatPick" tabindex="0" role="button"><span class="sd-plus">+</span><span id="sdMatAddLab">添加素材</span></label>
+<div class="sd-thumbs" id="sdMatThumbs"></div>
+</div>
+<div>
+<div class="sd-lab-row"><label class="sd-lab" for="sdName"><span id="sdNameLab">商品名称</span><span class="sd-req">*</span></label><span class="sd-count" id="sdNameCount">0/100</span></div>
+<input class="input sd-name" id="sdName" maxlength="100" placeholder="例：挂脖风扇USB充电静音便携式小风扇">
+<p class="sd-hint" id="sdNameHint">建议包含核心品名、材质与关键属性，方便编导与语音识别精准捕捉关键词</p>
+</div>
+</div>
+<div class="sd-plain">
+<button type="button" class="sd-voice" id="sdVoiceBtn" title="按住说话（本机客户端无语音识别服务时不可用，请打字输入）"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>按住说话</button><button type="button" class="sd-voice" id="sdVoiceClearBtn" title="清空大白话框">清空</button><span class="sd-voice-note hidden" id="sdVoiceNote"></span>
+<div class="sd-plain-box">
+<textarea id="sdPlain" maxlength="4500" placeholder="请直接用大白话描述您的想法和需求，不需要专业术语，AI将会结合您的产品为您创作符合您想法和需求的提示词，一键出片&#10;&#10;示例：我想做一个夏天情侣日常的小剧情，整体要真实接地气，就像平时生活里真实发生的一样，不要那种假假的广告感，也不要出现字幕和文字。主角是一对二十多岁的年轻情侣，女生扎着马尾穿清爽夏装，男生穿简单T恤。一开始在闷热的房间里，女生刚化好妆准备出门约会，热得额头冒汗一直拿纸巾擦，烦得直抱怨天太热不想去了。这时男生笑着把挂脖风扇给她戴上打开，女生本来还有点嫌弃，担心戴着重、声音吵或者会卷头发，结果一打开凉风把碎发都吹动了，而且几乎没什么噪音，她表情一下子从烦躁变成惊喜。接着两人出门顶着大太阳逛街，女生戴着它一边喝冰饮一边逛，完全解放双手，顺手调大风力，边走边夸这风扇轻便不累脖子、无叶不卡头发、逛一整天都有电。最后女生开心挽着男生自然收尾，像跟朋友真心安利一样。整体对话要自然有情绪起伏，节奏紧凑别拖沓，声音保留真实人声和轻微环境音就好，不用加吵闹的背景音乐。" aria-label="用大白话描述需求"></textarea>
+<span class="sd-count sd-plain-count" id="sdPlainCount">0 / 4500</span>
+</div>
+</div>
+<div class="sd-foot">
+<label class="sd-sel" id="sdDurWrap">时长 <select id="sdDur" aria-label="时长"></select></label><label class="sd-sel hidden" id="sdDurLongWrap">时长 <input type="range" id="sdDurLong" min="46" max="165" step="1" value="46" aria-label="长视频时长（46–165秒）"><b id="sdDurLongVal">46s</b></label>
+<label class="sd-sel">比例 <select id="sdRatio" aria-label="比例"><option selected>9:16</option><option>16:9</option><option>1:1</option><option>3:4</option><option>4:3</option></select></label>
+<label class="sd-sel">画质 <select id="sdRes" aria-label="画质"><option>480P</option><option selected>720P</option><option>768P</option><option>1080P</option></select></label>
+<label class="sd-sel">国家 <select id="sdCountry" aria-label="国家"><option>中国</option><option>美国</option><option>英国</option><option>德国</option><option>法国</option><option>西班牙</option><option>意大利</option><option>荷兰</option><option>瑞典</option><option>波兰</option><option>俄罗斯</option><option>日本</option><option>韩国</option><option>泰国</option><option>越南</option><option>印度尼西亚</option><option>马来西亚</option><option>菲律宾</option><option>印度</option><option>巴西</option><option>墨西哥</option></select></label>
+<label class="sd-sel">语言 <select id="sdLang" aria-label="语言"><option>普通话</option><option>英语</option><option>西班牙语</option><option>法语</option><option>德语</option><option>意大利语</option><option>葡萄牙语</option><option>俄语</option><option>日语</option><option>韩语</option><option>阿拉伯语</option><option>印地语</option><option>泰语</option><option>越南语</option><option>印尼语</option><option>马来语</option><option>菲律宾语</option><option>土耳其语</option><option>荷兰语</option><option>波兰语</option><option>瑞典语</option><option>乌克兰语</option><option>孟加拉语</option><option>乌尔都语</option></select></label>
+<span class="sd-actions"><span class="sd-fee-pill" id="sdFee" title="出片总价 ¥1.81，已含编导费：编导 ¥0.01/次（按 token 实扣、以账单为准，zzai key）+ 出片 ¥1.80（沧元 Muse Video 2.0 ¥0.06/秒 × 30秒，沧元 key）">⚡ 出片 ¥1.81</span><button type="button" class="sd-gen" id="sdGenBtn" title="请先上传至少 1 张商品图片"><span id="sdGenLabel">生成提示词</span></button></span>
+</div>
+<p class="sd-clamp hidden" id="sdClampNote"></p><p class="long-note hidden" id="sdLongNote"></p>
+<div class="sd-result hidden" id="sdResult">
+<div class="sd-result-h"><b>AI 编导脚本</b><span id="sdResultNote">AI 看图写的分镜脚本，台词可直接改；下方提示词也可改，点「一键出片」按当前内容提交所选模型（默认沧元 Muse Video 2.0 ¥1.80/30秒），也可带到视频生成页</span></div>
+<textarea class="input" id="sdResultText" aria-label="生成的提示词"></textarea>
+<div class="sd-result-btns">
+<button class="btn blue big" type="button" id="sdShootBtn">一键出片 ¥1.80</button>
+<button class="btn small" type="button" id="sdCopyBtn">复制提示词</button><button class="btn small" type="button" id="sdToGenBtn">带到视频生成页</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 视频复刻 1:1 模式 ============ -->
+<section class="panel hidden" id="r11Panel" aria-labelledby="r11Title">
+<div class="panel-h"><div><h2 id="r11Title">视频1:1复刻</h2><p id="r11LineHint" style="margin:8px 0 0;font-size:13px;font-weight:700;color:var(--amber,#b45309)">请先选择生成线路，再上传符合时长要求的对标视频</p></div><span class="badge b-wait" id="r11Badge">未提交</span></div>
+<div class="panel-b">
+<div class="r11-grid">
+<div class="r11-gen">
+<p class="r11-col-h">生成器</p>
+
+<div class="field">
+<label>生成线路 <span style="color:var(--red)">* 必选，先选线路再往下填</span></label>
+<button type="button" class="line-field unpicked" id="r11LineField"><span id="r11LineFieldText">请选择生成线路</span><span class="lf-arrow">选择 ›</span></button>
+<div id="r11MinimaxWarn" class="warn-note hidden">MiniMax 1:1 已支持视频参考；Wan 3.0 在 15 秒实测中三镜全对，仍是 1:1 精度首选</div>
+</div>
+
+<p class="sect-t">对标视频 <span style="font-weight:400;color:var(--muted);font-size:12.5px">(必填)</span></p>
+<div class="drop r11-drop" id="r11Drop">
+<span class="drop-title">点击或拖拽文件到这里</span><br>
+<span class="drop-sub">最大 200MB，时长 5-300秒，最多 1 个文件</span>
+<button type="button" class="btn blue r11-add-video" id="r11AddVideoBtn">添加视频</button>
+<span class="drop-preview" id="r11DropPreview">
+<video id="r11DropVideo" muted playsinline preload="metadata"></video>
+<span class="drop-ready">视频已就绪</span>
+<span class="drop-name" id="r11DropName"></span>
+<button type="button" class="drop-x" id="r11DropX" aria-label="移除对标视频">✕</button>
+</span>
+</div>
+<div class="field" style="margin-top:12px">
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<input class="input" id="r11LinkInput" placeholder="粘贴抖音视频链接或分享口令" style="flex:1;min-width:200px">
+<button class="btn line-blue" type="button" id="r11ParseBtn" style="min-height:42px">解析</button>
+</div>
+</div>
+<div class="chips" id="r11LinkChip"></div>
+<div style="margin-top:6px">
+<div class="field"><label for="r11DurInput">对标视频时长（秒）</label><input class="input" id="r11DurInput" type="number" min="1" max="300" step="0.1" placeholder="上传后自动读入；链接解析请手动填" disabled><small>必须在 5–300 秒之间；上传后自动读入并锁定，没读到时长时可手动填。</small></div>
+<div class="field" style="margin-bottom:0"><label>当前对标视频</label><div class="swap-target" id="r11SrcLine">还没选：上传 1 个视频文件，或粘贴抖音链接解析。</div></div>
+</div>
+<div class="dur-line" id="r11VideoWarn" style="color:var(--red)"></div>
+
+<p class="sect-t">替换素材 <span style="font-weight:400;color:var(--muted);font-size:12.5px">(至少启用一项)</span></p>
+<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">智能替换元素</span><span id="r11Quota" style="font-size:12.5px;color:var(--muted);font-weight:400">剩余配额:9图1视</span></div>
+<div id="r11Settings">
+<div class="r11-item">
+<div class="r11-row"><span class="cl-name">商品</span><div class="cseg" data-r11-set="product"><button type="button" data-val="keep" class="active">保持不变</button><button type="button" data-val="upload">上传替换</button></div></div>
+<div class="r11-upload hidden" id="r11Up-product"><label class="drop" id="r11Img-product" tabindex="0" role="button"><span class="drop-title">点击上传商品（可多选）</span><br><span class="drop-sub">可多张：正面/特写/手持都带上，外观严格按这些图（建议白底图）</span></label><div class="chips" id="r11ImgChip-product"></div></div>
+</div>
+<div class="r11-item">
+<div class="r11-row"><span class="cl-name">角色</span><div class="cseg" data-r11-set="person"><button type="button" data-val="keep" class="active">保持不变</button><button type="button" data-val="upload">上传替换</button><button type="button" data-val="auto">自动匹配</button></div></div>
+<div class="r11-upload hidden" id="r11Up-person"><label class="drop" id="r11Img-person" tabindex="0" role="button"><span class="drop-title">点击上传角色（可多选）</span><br><span class="drop-sub">可多张：三视图/多角度都带上，出镜人物换成图里的人</span></label><div class="chips" id="r11ImgChip-person"></div></div>
+</div>
+<div class="r11-item">
+<div class="r11-row"><span class="cl-name">场景</span><div class="cseg" data-r11-set="scene"><button type="button" data-val="keep" class="active">保持不变</button><button type="button" data-val="upload">上传替换</button><button type="button" data-val="auto">自动匹配</button></div></div>
+<div class="r11-upload hidden" id="r11Up-scene"><label class="drop" id="r11Img-scene" tabindex="0" role="button"><span class="drop-title">点击上传场景（可多选）</span><br><span class="drop-sub">生成时挂载为 @场景图，场景换成图里的环境</span></label><div class="chips" id="r11ImgChip-scene"></div></div>
+</div>
+<div class="r11-item">
+<div class="r11-row"><span class="cl-name">音色</span><div class="cseg" data-r11-set="voice"><button type="button" data-val="keep" class="active">保持不变</button><button type="button" data-val="auto">自动匹配</button></div></div>
+</div>
+<div class="r11-item">
+<div class="r11-note" style="font-size:12px;color:var(--muted);margin:4px 0">字幕/水印 AI去除为生成时指令；成片拉回本机无损直存，不二次处理。</div><div class="r11-row"><span class="cl-name">字幕</span><div class="cseg" data-r11-set="subtitle"><button type="button" data-val="keep">保持不变</button><button type="button" data-val="remove" class="active">AI去除</button></div></div>
+</div>
+<div class="r11-item">
+<div class="r11-row"><span class="cl-name">水印</span><div class="cseg" data-r11-set="watermark"><button type="button" data-val="keep">保持不变</button><button type="button" data-val="remove" class="active">AI去除</button></div></div>
+</div>
+<div class="r11-item">
+<div class="r11-row"><span class="cl-name">背景音乐</span><div class="cseg" data-r11-set="bgm"><button type="button" data-val="keep" class="active">保持不变</button><button type="button" data-val="remove">AI去除</button></div></div>
+</div>
+<div class="r11-item">
+<div class="r11-row"><span class="cl-name">对白台词</span><div class="cseg" data-r11-set="dialogue"><button type="button" data-val="keep" class="active">保持不变</button><button type="button" data-val="modify">修改</button></div></div>
+<div class="r11-upload hidden" id="r11DialogueNewWrap"><label for="r11DialogueNew" style="font-size:12.5px;font-weight:700">新台词 <span style="color:var(--red)">* 必填</span> <span id="r11DialogueCount" style="float:right;color:var(--muted);font-weight:400">0/500</span></label><textarea class="input" id="r11DialogueNew" maxlength="500" style="min-height:64px" placeholder="填修改后的完整口播台词（最多500字），会逐字进提示词预览与提交"></textarea><small style="color:var(--muted)">选「修改」必须填新台词；选「保持不变」不带新台词。</small></div>
+</div>
+</div>
+
+<p class="sect-t">提示词编辑区</p>
+<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><span style="font-size:13px;font-weight:700">提示词 (可手动修改，输入@挂载素材）</span><button class="link-btn" type="button" id="r11PromptResetBtn">重置为自动组合</button></div>
+<div class="field" style="margin-bottom:6px">
+<div class="input r11-prompt" id="r11Prompt" contenteditable="true" spellcheck="false" aria-label="1比1复刻提示词"></div>
+<small>切换任意一项设置，对应条款会实时改写；手动改过提示词后切换设置不再覆盖，点“重置为自动组合”可恢复。在文中输入 <b>@</b> 可挂载素材（如 @商品图、@角色图、@场景图、@对标视频），@引用显示为红色。</small>
+</div>
+<div class="at-menu hidden" id="r11AtMenu"></div>
+
+<p class="sect-t">生成参数配置</p>
+<div class="grid2">
+<div class="field"><label for="r11RatioSel">画面比例</label><select class="input" id="r11RatioSel"><option value="9:16" selected>9:16</option><option value="16:9">16:9</option></select></div>
+<div class="field"><label for="r11ResSel">分辨率</label><select class="input" id="r11ResSel" disabled><option value="">先选择生成线路</option></select></div>
+<div class="field"><label for="r11DurFollow">视频时长</label><input class="input" id="r11DurFollow" value="跟随对标视频（还没读到时长）" disabled style="text-align:center"></div>
+<div class="field"><label for="r11Count">生成数量</label><div class="count-stepper"><button type="button" id="r11CountMinus" aria-label="减少数量" disabled>−</button><input class="input" id="r11Count" type="number" value="1" min="1" max="1" step="1" disabled><button type="button" id="r11CountPlus" aria-label="增加数量" disabled>+</button></div><small>生成数量：1（原站固定 1 条，不可改），时长跟随对标视频。</small></div>
+</div>
+<div class="r11-item" style="margin-top:4px">
+<div class="r11-row"><span class="cl-name">生成方式</span><div class="cseg" data-r11-genmode><button type="button" data-val="serial" class="active">逐段生成（衔接好）</button><button type="button" data-val="parallel">一起生成（快）</button></div></div>
+<small style="color:var(--muted);font-size:12px;display:block;margin-top:5px">多段视频的生成方式：逐段生成一段接一段、人物衔接最稳；一起生成几段同时跑、速度快，人物一致性靠参考图和锁定提示词加强。单段视频两种方式一样。</small>
+</div>
+
+<button class="btn blue big" type="button" id="r11SubmitBtn" disabled>✦ 提交复刻</button>
+
+</div><!-- /.r11-gen -->
+
+<div class="r11-side">
+<div class="r11-card" id="r11PreviewCard">
+<div style="display:flex;justify-content:flex-end"><button class="btn small" type="button" id="r11RefreshTopBtn">⟳ 刷新状态</button></div>
+<div id="r11PreviewBox"><div class="r11-hero-ph"><b>AI 智能视频无缝替换</b><span>一键保留原视频精髓，AI精准替换商品/角色/场景/音色，生成您的专属带货视频</span></div></div>
+</div>
+<div class="r11-card" id="r11TaskCard">
+<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+<h3>我的复刻任务</h3><span style="flex:1"></span>
+<button class="btn small" type="button" id="r11RefreshBtn">刷新状态</button>
+<button class="btn small" type="button" id="r11BatchBtn">批量管理</button>
+</div>
+<div class="toolbar hidden" id="r11BatchBar" style="margin-top:9px">
+<button class="btn small primary" type="button" id="r11BatchStartBtn">开始生成</button>
+<button class="btn small danger" type="button" id="r11BatchDelBtn">删除所选</button>
+<button class="btn small" type="button" id="r11BatchDownloadBtn">下载所选</button>
+<span style="font-size:12.5px;color:var(--muted)" id="r11BatchInfo"></span>
+</div>
+<div id="r11TaskList" style="margin-top:11px"></div><p class="wall-end task-list-end" id="r11TaskEnd">—— 到底啦 ——</p>
+<div class="empty" id="r11TaskEmpty" style="padding:16px 8px"><b>还没有 1:1 复刻任务</b>在左侧生成器填好后点「提交复刻」，任务会出现在这里。</div>
+</div>
+</div><!-- /.r11-side -->
+</div><!-- /.r11-grid -->
+</div>
+</section>
+
+
+
+
+
+<dialog id="r11LineDialog" class="ckb-dialog" aria-labelledby="r11LineDlgTitle">
+<div class="modal-b">
+<div style="display:flex;align-items:center;gap:8px">
+<h3 style="margin:0" id="r11LineDlgTitle">选择生成线路</h3>
+<button class="btn small" type="button" id="r11LineCloseBtn" style="margin-left:auto;min-height:32px" aria-label="关闭">✕</button>
+</div>
+<p style="margin:6px 0 0;font-size:12.5px;color:var(--muted)">一共六条线路↓ ：线路一沧元omni ¥1/15秒段、线路二沧元Muse ¥0.06/秒、线路六86318 HappyWan ¥3.25/40秒段480P、线路五zzai极速版 ¥0.03/秒只换人、线路四沧元Mini ¥2.90/段、线路三zzai Wan3.0效果最好价贵。点卡片选中，再点「确认选择」。</p>
+<div class="ckb-pick-list" id="r11LinePickGrid"></div>
+<div class="dlg-foot">
+<button class="btn" type="button" id="r11LineCancelBtn">取消</button>
+<button class="btn blue ckb-confirm" type="button" id="r11LineConfirmBtn">确认选择</button>
+</div>
+</div>
+</dialog>
+
+<!-- ============ 视频生成（参考图 + 自写提示词） ============ -->
+<section class="panel hidden" id="genPanel" aria-labelledby="genTitle">
+<div class="panel-h"><div><h2 id="genTitle">AI视频生成</h2></div></div>
+<div class="panel-b">
+<div class="r11-grid">
+<div>
+<div class="field">
+<label>生成模型 <span style="color:var(--red)">* 先选模型，再往下填</span></label>
+<button type="button" class="line-field model-field" data-model-field="gen" id="genModelField"></button>
+<div class="port-line" id="genPortLine"></div>
+<small>点开是模型卡片：平台/分组、价格、支持时长、分辨率、人脸支持和参考素材上限都写在卡片上；zzai、沧元、漫小白各用自己的分组 key。</small>
+</div>
+<p class="sect-t">参考图</p>
+<div class="hc-add" id="genMatNote" style="margin-bottom:8px">添加素材 (还可上传 <b>9</b>图 <b>0</b>视 <b>0</b>音) <span style="color:var(--red);font-weight:700">(支持人脸)</span></div>
+<label class="drop" id="genRefInput" tabindex="0" role="button">
+<span class="drop-title">点击上传参考图（可多选）</span><br>
+<span class="drop-sub">人物 / 产品 / 场景参考图 · JPG / PNG</span>
+
+</label>
+<div class="chips" id="genRefChips"></div>
+<div class="err-note hidden" id="genFaceWarn">当前模型<b>不支持人脸</b>：参考图里绝不能出现人脸（带人脸的图片都不行），否则上传 / 生成会失败。失败会退还生成费，但会耽误时间——请换无人脸的参考图，或换一个支持人脸的模型。</div>
+<p class="sect-t">提示词（自己写）</p>
+<div class="field">
+<textarea class="input" id="genPrompt" style="min-height:120px" maxlength="4950" placeholder="描述视频主体、动作、场景、镜头和风格；输入 @ 引用已上传的素材。例如：一位女生在夜市摊位前试吃小吃，镜头缓慢推近，灯光暖黄，写实短视频质感……"></textarea>
+<small>写清主体、动作、场景、镜头运动和质感；选了支持人脸的模型时，可以在提示词里指定出镜人物，或上传人物设定图固定人脸。<span id="genCharCount" style="float:right">0 / 4950</span><span id="genCharWarn" style="color:var(--amber,#b45309);font-weight:700"></span></small>
+</div>
+<div class="grid2">
+<div class="field"><label for="genDur">时长（秒）</label><select class="input" id="genDur"><option value="5">5 秒</option><option value="10" selected>10 秒</option><option value="15">15 秒</option><option value="30">30 秒</option></select><small id="genDurNote"></small></div>
+<div class="field"><label for="genCount">生成数量（条）</label><input class="input" id="genCount" type="number" min="1" max="50" step="1" value="1"><small>每条都是模型重新生成，画面不会完全一样。</small></div>
+<div class="field"><label>画面比例</label><div class="seg" id="genRatioSeg"><button type="button" data-gen-ratio="9:16" class="active">9:16</button><button type="button" data-gen-ratio="16:9">16:9</button></div></div>
+<div class="field"><label for="genResSel">分辨率</label><select class="input" id="genResSel" data-res-for="gen"><option>480P</option><option selected>720P</option><option>768P</option><option>1080P</option></select><small id="genResNote"></small></div>
+</div>
+<div class="fee-box" id="genFeeBox"></div>
+<button class="btn blue big" type="button" id="genSubmitBtn" disabled>提交生成</button>
+<p class="cloud-note">提交后在本机开始生成，关闭窗口后仍在托盘后台继续生成（点托盘图标可重新打开），只有电脑关机/断电才会停，重启客户端后自动断点续跑；成片保存到你选的文件夹，费用以每段终态实扣为准。</p>
+</div>
+<div class="r11-side">
+<div class="r11-card"><h3>我的生成任务</h3><div id="genTaskList" style="margin-top:11px"></div><p class="wall-end task-list-end">—— 到底啦 ——</p><div class="empty" id="genTaskEmpty" style="padding:16px 8px"><b>还没有生成任务</b>左侧填好后点「提交生成」，任务会出现在这里。</div></div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 模板生视频（照原站 prompt 页：模板墙） ============ -->
+<section class="panel hidden" id="tplPanel" aria-labelledby="tplTitle">
+<div class="panel-h"><div><h2 id="tplTitle">爆款AI视频模板</h2></div></div>
+<div class="panel-b">
+<div class="wall-cats" id="tplWallCats"></div>
+<div class="wall-grid" id="tplWallGrid"></div>
+<div class="wall-sentinel" id="tplWallMoreWrap" style="display:none" aria-hidden="true"></div>
+<p class="wall-end" id="tplWallEnd">—— 到底啦，没有更多了 ——</p>
+</div>
+</section>
+
+<!-- ============ 商品生视频 · 自由结构创作（2026-12-18 同步原站改版，与网页版一致） ============ -->
+<section class="panel hidden" id="prodPanel" aria-labelledby="prodTitle">
+<div class="panel-h"><div><h2 id="prodTitle">自由结构创作</h2><p>上传商品素材，自由组合视频结构，AI 自动生成完整带货视频</p></div><span class="badge b-wait" id="prodB
