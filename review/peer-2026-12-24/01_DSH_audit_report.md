@@ -1,8 +1,8 @@
 # AI批量复刻 v7.15.36 故障排查与零付费验收报告
 
 - **排查日期**：2026-12-24
-- **被测软件**：AI批量复刻 7.15.36（`F:\aifuke-71519\AI批量复刻.exe`）
-- **安装包**：`F:\aifuke-71519\resources\app.asar`
+- **被测软件**：AI批量复刻 7.15.36（`<install-dir>/AI批量复刻.exe`）
+- **安装包**：`<install-dir>/resources\app.asar`
 - **app.asar SHA-256**：`7FA8B32568ABA5AA5D5B335170A0892951CBB2D931209EA930B73887FF4E3AB5`
 - **运行环境**：Windows，Electron 45.6.0 / Chrome 156
 - **排查方式**：读取真实任务数据定位问题；用独立测试配置启动同一安装包复现；零付费界面/弹窗/校验扫描；3 条本机免费任务实跑

@@ -1,6 +1,6 @@
 {
  "init": {
-  "outputDir": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out",
+  "outputDir": "<workspace>/aifuke-audit\\local-out",
   "taskCount": 0
  },
  "result": [
@@ -13,9 +13,9 @@
     "status": "done",
     "progress": 100,
     "stage": "已完成",
-    "stageNote": "本机快速放大（不降档）到 406×720，保存到 C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\enh-test_720P_k7hvr8.mp4",
+    "stageNote": "本机快速放大（不降档）到 406×720，保存到 <workspace>/aifuke-audit\\local-out\\enh-test_720P_k7hvr8.mp4",
     "failReason": "",
-    "outputPath": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\enh-test_720P_k7hvr8.mp4",
+    "outputPath": "<workspace>/aifuke-audit\\local-out\\enh-test_720P_k7hvr8.mp4",
     "finalDuration": 4,
     "spent": null,
     "estCost": null,
@@ -38,9 +38,9 @@
     "status": "done",
     "progress": 100,
     "stage": "已完成",
-    "stageNote": "成片 4.0 秒，已保存到 C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\wm-test_去水印_n8ta00.mp4；本机修复中 100%（不模糊遮盖、不裁切画面）…",
+    "stageNote": "成片 4.0 秒，已保存到 <workspace>/aifuke-audit\\local-out\\wm-test_去水印_n8ta00.mp4；本机修复中 100%（不模糊遮盖、不裁切画面）…",
     "failReason": "",
-    "outputPath": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\wm-test_去水印_n8ta00.mp4",
+    "outputPath": "<workspace>/aifuke-audit\\local-out\\wm-test_去水印_n8ta00.mp4",
     "finalDuration": 4,
     "spent": 0,
     "estCost": 0,
@@ -70,9 +70,9 @@
     "status": "done",
     "progress": 100,
     "stage": "已完成",
-    "stageNote": "成片 4.0 秒，已保存到 C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\sub-test_去字幕_9nwr00.mp4；本机修复中 100%（不模糊遮盖、不裁切画面）…",
+    "stageNote": "成片 4.0 秒，已保存到 <workspace>/aifuke-audit\\local-out\\sub-test_去字幕_9nwr00.mp4；本机修复中 100%（不模糊遮盖、不裁切画面）…",
     "failReason": "",
-    "outputPath": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\sub-test_去字幕_9nwr00.mp4",
+    "outputPath": "<workspace>/aifuke-audit\\local-out\\sub-test_去字幕_9nwr00.mp4",
     "finalDuration": 4,
     "spent": 0,
     "estCost": 0,

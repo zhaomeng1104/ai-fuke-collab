@@ -1495,7 +1495,7 @@
   {
    "phase": "ipc-readonly",
    "label": "ipc:getState",
-   "r": "{\"settings\":{\"obReady\":false,\"obStep\":1,\"outputDir\":\"C:\\\\Users\\\\Administrator\\\\Videos\\\\AI批量复刻-成片\",\"quality\":\"768p\",\"ratio\":\"9:16\",\"r11GenMode\":\"parallel\",\"maskedKey\":\"\",\"hasKey\":false,\"maskedCangyuanK",
+   "r": "{\"settings\":{\"obReady\":false,\"obStep\":1,\"outputDir\":\"<home>/Videos\\\\AI批量复刻-成片\",\"quality\":\"768p\",\"ratio\":\"9:16\",\"r11GenMode\":\"parallel\",\"maskedKey\":\"\",\"hasKey\":false,\"maskedCangyuanK",
    "err": [],
    "overflow": false,
    "bad": false
@@ -1503,7 +1503,7 @@
   {
    "phase": "ipc-readonly",
    "label": "ipc:checkFfmpeg",
-   "r": "{\"ok\":true,\"ffmpeg\":\"F:\\\\aifuke-71519\\\\resources\\\\ffmpeg-bin\\\\win\\\\ffmpeg.exe\"}",
+   "r": "{\"ok\":true,\"ffmpeg\":\"<install-dir>/resources\\\\ffmpeg-bin\\\\win\\\\ffmpeg.exe\"}",
    "err": [],
    "overflow": false,
    "bad": false
