@@ -1,0 +1,560 @@
+原文件路径，副本也不该跟着原文件走。
+     源文件已丢失时如实报错、不建空壳副本。 */
+  const copiedFrom = new Map(); // 同一源文件只抄一份（如 refProd 与 refProdList 首图）
+  const copyOne = async (srcPath, subName) => {
+    if (!srcPath || typeof srcPath !== 'string') return srcPath;
+    if (/^https?:\/\//.test(srcPath)) return srcPath;
+    if (copiedFrom.has(srcPath)) return copiedFrom.get(srcPath);
+    if (!fs.existsSync(srcPath)) throw new Error('源文件找不到了：' + path.basename(srcPath) + '，副本没建，请先确认原任务文件还在');
+    const dest = await copyIntoTask(copy.id, srcPath, subName);
+    copiedFrom.set(srcPath, dest);
+    return dest;
+  };
+  try {
+    const files = copy.files || {};
+    for (const k of Object.keys(files)) {
+      if (Array.isArray(files[k])) {
+        const arr = [];
+        for (let i = 0; i < files[k].length; i++) arr.push(await copyOne(files[k][i], k + '_' + (i + 1)));
+        files[k] = arr;
+      } else if (typeof files[k] === 'string' && files[k]) files[k] = await copyOne(files[k], k);
+    }
+    copy.files = files;
+    // kindData 里留档的素材路径同样独立（框架 refImages / 反推 prodImgs）
+    const kd = copy.kindData || {};
+    if (Array.isArray(kd.refImages)) {
+      const arr = [];
+      for (let i = 0; i < kd.refImages.length; i++) {
+        const img = kd.refImages[i];
+        arr.push(img && img.path ? { ...img, path: await copyOne(img.path, 'kd_ref_' + (i + 1)) } : img);
+      }
+      kd.refImages = arr;
+    }
+    if (Array.isArray(kd.prodImgs)) {
+      const arr = [];
+      for (let i = 0; i < kd.prodImgs.length; i++) arr.push(await copyOne(kd.prodImgs[i], 'kd_prod_' + (i + 1)));
+      kd.prodImgs = arr;
+    }
+    if (kd.prodImg) kd.prodImg = await copyOne(kd.prodImg, 'kd_prod_1');
+    copy.kindData = kd;
+    // 指向原任务目录的中间产物记录清掉，副本运行时自己重建
+    delete copy.segFirstFramePaths; delete copy.segClipPaths; delete copy.segGenFirstFrames;
+    delete copy.currentTaskId; delete copy.revResult;
+  } catch (e) {
+    removeTaskDir(copy.id);
+    return { ok: false, error: '复制任务失败：' + e.message };
+  }
+  store.tasks.unshift(copy);
+  store.saveTasks();
+  return { ok: true, task: publicTask(copy) };
+});
+
+ipcMain.handle('clear-done', () => {
+  const done = store.tasks.filter((t) => t.status === 'done' || t.status === 'failed');
+  store.tasks = store.tasks.filter((t) => t.status !== 'done' && t.status !== 'failed');
+  for (const t of done) removeTaskDir(t.id); // 成片在输出文件夹，不随清理删除
+  store.saveTasks();
+  return { ok: true, removed: done.length };
+});
+
+ipcMain.handle('export-csv', async () => {
+  const r = await dialog.showSaveDialog(mainWindow, {
+    title: '导出任务 CSV', defaultPath: 'AI批量复刻-任务队列.csv',
+    filters: [{ name: 'CSV', extensions: ['csv'] }],
+  });
+  if (r.canceled) return { ok: false };
+  // 公式注入防护：任务名/文案以 = + - @ 开头时 Excel 会当公式执行，前置单引号
+  const cell = (v) => {
+    let t = String(v === null || v === undefined ? '' : v);
+    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    return '"' + t.replace(/"/g, '""') + '"';
+  };
+  const rows = [[
+    '任务ID', '任务名称', '原视频', '复刻模式', '人物设定图', '生成模型', '克隆声音',
+    '口播文案', '画面比例', '输出清晰度', '复刻时长', '分段计划', '接缝', '预估成本(元)',
+    '改动清单', '状态', '失败原因', '成片路径', '成片时长(秒)', '创建时间',
+  ].map(cell).join(',')];
+  for (const t of store.tasks) {
+    rows.push([
+      t.id, t.name, t.sourceName || '', t.mode === 'long' ? '长视频' : '短视频',
+      (t.refNames && t.refNames.role) || '按对标视频',
+      t.model, t.voice, t.script || '',
+      t.ratio, t.quality,
+      t.sourceDuration ? fmtDur(t.sourceDuration) : '与原视频一致，不限时长',
+      t.segments ? t.segments.join('+') + ' 秒' : '', '0.12秒交叉溶解',
+      t.estCost !== null && t.estCost !== undefined ? t.estCost.toFixed(2) : '',
+      t.changes ? Object.entries(t.changes).map(([k, v]) => k + ':' + v).join(' / ') : '',
+      { waiting: '等待中', running: '生成中', done: '已完成', failed: '失败', redo: '待重做' }[t.status] || t.status,
+      t.failReason || '',
+      t.outputPath || '', t.finalDuration || '', t.createdAt,
+    ].map(cell).join(','));
+  }
+  try {
+    await fs.promises.writeFile(r.filePath, '\ufeff' + rows.join('\r\n'), 'utf8');
+  } catch (e) { return { ok: false, error: '导出失败：' + e.message }; }
+  return { ok: true, path: r.filePath };
+});
+
+ipcMain.handle('open-output', (_e, id) => {
+  const t = store.tasks.find((x) => x.id === id);
+  if (t && t.outputPath && fs.existsSync(t.outputPath)) { shell.showItemInFolder(t.outputPath); return { ok: true }; }
+  const chk = store.ensureOutputDir();
+  if (!chk.ok) return { ok: false, error: '成片文件夹打不开，请在配置弹窗点「换成品文件夹」重新选一个文件夹' };
+  shell.openPath(chk.dir);
+  return { ok: true };
+});
+// ---------- 生成类直出（视频生成 / 模板生视频 / 商品生视频）：无原视频 ----------
+// 一条任务 = 一次 submitVideo → pollVideo → 下载成片；参考图先上传成 URL。
+async function runGenerationTask(task, isCancelled) {
+  const settings = store.settings;
+  const base = (settings.baseUrl || zzai.DEFAULT_BASE).replace(/\/$/, '');
+  const key = settings.apiKey || '';
+  if (!(await media.ffmpegExists())) throw new Error('本机 ffmpeg 不可用：客户端自带的 ffmpeg.exe 缺失，请重新下载安装客户端');
+  const kd = task.kindData || {};
+  const modelKey = models.getModel(task.modelKey).key;
+  const report = (progress, stage, note) => {
+    task.progress = progress; task.stage = stage; task.stageNote = note;
+    setTaskbarProgress(progress); // N-05：任务栏进度条
+    setTrayStatus('running', '生成中 ' + progress + '%'); // N-05：托盘显示生成状态
+    send('task:progress', { id: task.id, progress, stage, note });
+  };
+  // 外部主力线：漫小白 Kling ¥0.08/11秒段、沧元 Muse Video 2.0 ¥1.80/30秒直出（旧 Muse 线已下线）
+  // （旧 vidu/kl4 兼容）。目标时长自动分段并行提交、ffmpeg 拼接裁尾。
+  const model = models.getModel(modelKey);
+  if (models.isExternalModel(modelKey) && models.modelSupportsPurpose(modelKey, 'template')) {
+    const provider = model.provider;
+    const providerName = provider === 'manxiaobai' ? '漫小白' : '沧元';
+    const providerModule = provider === 'manxiaobai' ? manxiaobai : cangyuan;
+    let group = model.group;
+    let submitModelId = model.modelId;
+    let providerKey = store.getProviderKey(provider, group);
+    if (!providerKey && model.altGroup && model.altModelId) {
+      const altKey = store.getProviderKey(provider, model.altGroup);
+      if (altKey) { providerKey = altKey; group = model.altGroup; submitModelId = model.altModelId; }
+    }
+    if (!providerKey) throw new Error('还没有配置' + providerName + model.groupLabel + ' key：请点顶栏 API 弹窗，在「' + providerName + '」一栏粘贴对应分组的 sk- key');
+    const concurrency = providerModule.clampConcurrency(settings.cangyuanConcurrency);
+    /* v7.15.35 反推逐段绑定：有 segmentPrompts 时 plan 尊重反推段时长
+       （段数/段长与提示词一一对应），绝不按模型上限均匀重切错位；
+       段时长缺失/段数对不上/超模型上限，提交前拦截明示未扣费。 */
+    let plan;
+    if (Array.isArray(kd.segmentPrompts) && kd.segmentPrompts.length) {
+      if (!Array.isArray(kd.segmentSeconds) || kd.segmentSeconds.length !== kd.segmentPrompts.length) {
+        throw new Error('反推段提示词 ' + kd.segmentPrompts.length + ' 段与段时长 ' + (Array.isArray(kd.segmentSeconds) ? kd.segmentSeconds.length : 0) + ' 段对不上，已停下未提交、未扣费（防段提示词错位）');
+      }
+      plan = models.planSegmentPrompts(modelKey, kd.segmentSeconds);
+      if (plan.error) throw new Error(plan.error);
+    } else {
+      plan = models.planExternalSegments(modelKey, kd.targetSeconds || task.sourceDuration);
+    }
+    if (!plan) throw new Error('读不到目标时长，无法分段');
+    const chk = store.ensureOutputDir();
+    if (!chk.ok) throw new Error('成片文件夹不可用（' + (chk.error || '不可写') + '），请重新选一个文件夹');
+    const safeName = (task.name || '模板视频').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || '模板视频';
+    const finalPath = path.join(chk.dir, `${safeName}_${task.id.slice(-6)}.mp4`);
+    const segDir = path.join(store.tasksDir, task.id, 'extsegs');
+    fs.mkdirSync(segDir, { recursive: true });
+    if (!Array.isArray(task.externalTaskIds)) task.externalTaskIds = Array.isArray(task.cangyuanTaskIds) ? task.cangyuanTaskIds.slice() : (task.cangyuanTaskId ? [task.cangyuanTaskId] : []);
+    if (!Array.isArray(task.externalRequestIds)) task.externalRequestIds = [];
+    const segPathOf = (i) => path.join(segDir, 'seg' + i + '.mp4');
+    /* 空段文件（下载中断的 0 字节）不算完成：无任务号要重提交，
+       有任务号走对账重下载，绝不当已完成段拼进去。 */
+    const needsSubmit = plan.segmentSeconds.some((_, i) => !task.externalTaskIds[i] && !segFileReady(segPathOf(i)));
+    const segCost = (i) => model.billingType === 'perSecond'
+      ? Math.round(Math.max(plan.segmentSeconds[i], model.secondsMin || 1) * model.pricePerSecond * 100) / 100
+      : Number(model.unitPrice || 0);
+    /* 总价含拆解/编导费：fee.total 写 estCost（卡片/资金明细同口径），
+       剩余闸门只算未提交段的生成费，已付附加费与已提交段不重复算。 */
+    const fee = totalWithExtraFee(task, plan.cost);
+    task.extraFeeEst = fee.extraFee || undefined;
+    task.genCostEst = plan.cost;
+    task.estCost = fee.total;
+    const remainingCost = remainingGenCost(plan.segmentSeconds, segCost,
+      plan.segmentSeconds.map((_, i) => segFileReady(segPathOf(i))), task.externalTaskIds);
+    task.remainingCostEst = remainingCost;
+    if (task.maxCost !== null && task.maxCost !== undefined && isFinite(Number(task.maxCost)) && Number(task.maxCost) > 0) {
+      const paidSoFar = roundCent(fee.total - remainingCost);
+      if (remainingCost > Math.max(0, roundCent(Number(task.maxCost) - paidSoFar))) {
+        throw new Error('剩余待付生成费约 ¥' + remainingCost.toFixed(2) + '，加上已付约 ¥' + paidSoFar.toFixed(2)
+          + '（含拆解/编导费约 ¥' + fee.extraFee.toFixed(2) + '）超过你设的上限 ¥' + Number(task.maxCost).toFixed(2)
+          + '，已停下未提交、未扣费。请调高上限或换更便宜的模型再试');
+      }
+    }
+    const allRefPaths = (task.files && task.files.refList) || [];
+    const refPaths = allRefPaths.slice(0, model.maxImages || 9);
+    if (allRefPaths.length > refPaths.length) {
+      // 超限截断明示，不静默丢图
+      task.refTruncationNote = '参考图传了 ' + allRefPaths.length + ' 张、' + model.name + '最多带 ' + refPaths.length + ' 张，已截取前 ' + refPaths.length + ' 张，超出 ' + (allRefPaths.length - refPaths.length) + ' 张不带';
+      report(8, '参考素材超限截断', task.refTruncationNote + '…');
+    }
+    const imageUrls = [];
+    if (needsSubmit) {
+      if (!refPaths.length) throw new Error(model.name + ' 必须带产品参考图，请先上传产品图');
+      if (!key || !key.startsWith('sk-')) throw new Error(model.name + '需要先配置 zzai key：产品图要先经 zzai 上传换成公网链接，平台才能读取（上传不扣生成费）');
+      report(10, '上传参考图', '正在上传 ' + refPaths.length + ' 张产品图换公网链接…');
+      for (const fp of refPaths) {
+        if (isCancelled && isCancelled()) throw new Error('已取消');
+        imageUrls.push(await zzai.uploadFile(base, key, fp));
+      }
+    }
+    let doneSegs = plan.segmentSeconds.filter((_, i) => segFileReady(segPathOf(i))).length;
+    const saveStrict = () => store.saveTasksStrict();
+    const runSeg = async (i) => {
+      const segPath = segPathOf(i);
+      if (segFileReady(segPath)) return segPath;
+      await providerModule.acquireSlot(concurrency, isCancelled);
+      const slot = 'ext' + i;
+      try {
+        // 已有平台任务号：只对账轮询+下载，不走参数指纹/提交分支，防重复扣费
+        const existingId = task.externalTaskIds[i] || (task.attemptLedger && task.attemptLedger[slot] && task.attemptLedger[slot].remoteTaskId) || '';
+        const existingRec = task.attemptLedger && task.attemptLedger[slot];
+        if (existingId && !(existingRec && existingRec.state === 'blocked')) {
+          report(20, '对账拉取', model.name + ' 第 ' + (i + 1) + '/' + plan.count + ' 段已有任务号，凭号拉取不重复提交…');
+          let recovered;
+          try {
+            recovered = await providerModule.pollSegment(providerKey, existingId, (st, prog) => {
+              report(20 + Math.round((doneSegs / plan.count) * 65), '对账拉取', model.name + ' 第 ' + (i + 1) + '/' + plan.count + ' 段 ' + st + (prog !== undefined && prog !== null ? ' ' + prog + '%' : '') + '…');
+            }, isCancelled, { modelKey, cost: segCost(i) });
+          } catch (e) {
+            if (e && e.terminalFailure) {
+              task.externalTaskIds[i] = null; task.externalRequestIds[i] = null;
+              try { jobState.markTerminalFailure(task, slot, e, saveStrict); } catch { saveStrict(); }
+            }
+            throw e;
+          }
+          try { jobState.markDownloading(task, slot, saveStrict); } catch { /* 台账异常不拦拉取 */ }
+          const dlInfo = {};
+          if (recovered.needsAuthDownload && provider === 'manxiaobai') await manxiaobai.downloadContent(providerKey, recovered.remoteId || existingId, segPath, null, { downloadInfo: dlInfo, expectedDuration: plan.segmentSeconds[i] });
+          else if (recovered.url) await zzai.downloadFile(recovered.url, segPath, { downloadInfo: dlInfo, expectedDuration: plan.segmentSeconds[i] });
+          else throw new Error(providerName + '任务已完成但没返回成片地址，任务号已保留');
+          task.segmentDownloads = task.segmentDownloads || {}; task.segmentDownloads[slot] = dlInfo;
+          const segInfo = await media.probeVideo(segPath);
+          if (!segInfo || !(segInfo.duration > 0)) throw new Error(providerName + '成片下载下来但文件不可用，任务号已保留，客户端会自动对账重新下载');
+          task.externalTaskIds[i] = existingId;
+          try { jobState.markSucceeded(task, slot, segCost(i), saveStrict); } catch { saveStrict(); }
+          doneSegs++;
+          return segPath;
+        }
+        /* v7.15.34 segNote收窄：只锁人物身份与产品外观，场景/动作/台词
+           以本段提示词为准（逐段不同场景时旧文案与段提示词冲突）。 */
+        const segPrompt = (Array.isArray(kd.segmentPrompts) && kd.segmentPrompts[i])
+          ? String(kd.segmentPrompts[i]) : (kd.prompt || task.script || '');
+        const segNote = plan.count > 1
+          ? '这是整条视频的第 ' + (i + 1) + '/' + plan.count + ' 段：只锁定人物身份与产品外观与参考图一致；场景、动作、台词以本段提示词为准，不要重复开头，不要出现片头片尾字幕。'
+          : '只锁定人物身份与产品外观与参考图一致；场景、动作、台词以本段提示词为准。';
+        /* 状态机+幂等台账：提交前落意图；漫小白台账键当 request_id
+           服务端去重，沧元结果未知拦截对账，终态失败清号新尝试。 */
+        const begin = jobState.beginAttempt(task, slot, {
+          provider, modelKey, seconds: plan.segmentSeconds[i],
+          serverIdempotent: provider === 'manxiaobai',
+          existingRemoteTaskId: task.externalTaskIds[i] || '',
+          existingRequestId: task.externalRequestIds[i] || '',
+          fingerprintPayload: {
+            provider, modelKey, modelId: submitModelId, seconds: plan.segmentSeconds[i],
+            ratio: task.ratio || '9:16', quality: task.quality || '',
+            prompt: segPrompt, segNote, refPaths,
+          },
+        }, saveStrict);
+        if (begin.action === 'blocked') {
+          const e = new Error('第 ' + (i + 1) + ' 段已停下防重复扣费：' + begin.reason);
+          e.submitAmbiguous = !!begin.unknown;
+          e.jobBlocked = true;
+          throw e;
+        }
+        if (begin.isNewAttempt) {
+          task.externalTaskIds[i] = null;
+          task.externalRequestIds[i] = null;
+          if (task.externalReceipts) delete task.externalReceipts[i];
+          if (task.externalRefChecks) delete task.externalRefChecks[i];
+          if (task.externalRefDropped) delete task.externalRefDropped[i];
+        }
+        let taskId = begin.attempt.remoteTaskId || task.externalTaskIds[i] || null;
+        if (begin.action === 'submit') {
+          report(15, '提交生成', '正在向' + providerName + '提交 ' + model.name + ' 第 ' + (i + 1) + '/' + plan.count + ' 段（预估 ¥' + segCost(i).toFixed(2) + '，失败退款以平台账单为准）…');
+          const requestId = provider === 'manxiaobai' ? begin.attempt.idempotencyKey : null;
+          if (requestId) { task.externalRequestIds[i] = requestId; saveStrict(); }
+          let sub;
+          try {
+            sub = await providerModule.submitSegment(providerKey, {
+              modelKey, modelId: submitModelId, requestId, mode: 'template',
+              prompt: segPrompt,
+              segmentNote: segNote,
+              seconds: plan.segmentSeconds[i], ratio: task.ratio || '9:16', imageUrls,
+              resolution: models.resolutionFor(modelKey, task.quality || '720p'),
+            });
+          } catch (e) {
+            const cls = jobState.classifySubmitError(e);
+            if (cls === 'rejected') {
+              jobState.markRejected(task, slot, e, saveStrict);
+              task.externalRequestIds[i] = null;
+            } else {
+              jobState.markUnknown(task, slot, e, saveStrict);
+              e.submitAmbiguous = true;
+              if (provider !== 'manxiaobai') {
+                e.message = String(e.message || e) + '（提交结果未知：请求可能已到' + providerName + '建了任务并扣费，已记入台账。先去' + providerName + '后台核对，确认没有后在任务详情点「已核对后台无此任务，允许重提」再重试）';
+              }
+            }
+            throw e;
+          }
+          taskId = sub.taskId;
+          task.externalTaskIds[i] = taskId;
+          if (sub.requestId) task.externalRequestIds[i] = sub.requestId;
+          if (sub.receipt) { task.externalReceipts = task.externalReceipts || {}; task.externalReceipts[i] = sub.receipt; }
+          if (sub.verification) {
+            task.externalRefChecks = task.externalRefChecks || {};
+            task.externalRefChecks[i] = sub.verification;
+            if (sub.verification.dropped && sub.verification.dropped.length) {
+              task.externalRefDropped = task.externalRefDropped || {};
+              task.externalRefDropped[i] = sub.verification.note;
+            } else {
+              report(18, '回执验参考', model.name + ' 第 ' + (i + 1) + '/' + plan.count + ' 段：' + sub.verification.note);
+            }
+          }
+          jobState.markSubmitted(task, slot, taskId, sub.requestId || requestId || '', saveStrict);
+          if (task.externalRefDropped && task.externalRefDropped[i]) {
+            jobState.markBlocked(task, slot, task.externalRefDropped[i], saveStrict);
+            throw new Error('第 ' + (i + 1) + ' 段' + task.externalRefDropped[i]);
+          }
+        } else {
+          task.externalTaskIds[i] = taskId;
+          report(20, '恢复轮询', model.name + ' 第 ' + (i + 1) + '/' + plan.count + ' 段已有任务号，恢复轮询不重复提交…');
+        }
+        let result;
+        try {
+          result = await providerModule.pollSegment(providerKey, taskId, (st, prog) => {
+            report(20 + Math.round((doneSegs / plan.count) * 65), '生成中', model.name + ' 第 ' + (i + 1) + '/' + plan.count + ' 段 ' + st + (prog !== undefined && prog !== null ? ' ' + prog + '%' : '') + '（已完成 ' + doneSegs + '/' + plan.count + ' 段）…');
+          }, isCancelled, { modelKey, cost: segCost(i) });
+        } catch (e) {
+          if (!(e && e.terminalFailure)) jobState.markPolling(task, slot, saveStrict);
+          throw e;
+        }
+        jobState.markDownloading(task, slot, saveStrict);
+        const dlInfo = {};
+        if (result.needsAuthDownload && provider === 'manxiaobai') {
+          await manxiaobai.downloadContent(providerKey, result.remoteId || taskId, segPath, null, { downloadInfo: dlInfo, expectedDuration: plan.segmentSeconds[i] });
+        } else if (result.url) {
+          await zzai.downloadFile(result.url, segPath, { downloadInfo: dlInfo, expectedDuration: plan.segmentSeconds[i] });
+        } else {
+          throw new Error(providerName + '任务已完成但没返回成片地址');
+        }
+        if (!segFileReady(segPath)) {
+          try { fs.unlinkSync(segPath); } catch { /* ignore */ }
+          throw new Error(providerName + '第 ' + (i + 1) + ' 段下载下来是空文件，任务号已保留，点重试只重新下载、不重新生成');
+        }
+        task.segmentDownloads = task.segmentDownloads || {}; task.segmentDownloads[slot] = dlInfo;
+        jobState.markSucceeded(task, slot, segCost(i), saveStrict);
+        doneSegs++;
+        report(20 + Math.round((doneSegs / plan.count) * 65), '生成中', model.name + ' 已完成 ' + doneSegs + '/' + plan.count + ' 段…');
+        return segPath;
+      } catch (e) {
+        if (e && e.terminalFailure) {
+          /* 终态失败段清任务号+request_id，台账转 terminal_failed，
+             点重试新尝试新幂等键；超时/下载失败保留存档恢复轮询。 */
+          task.externalTaskIds[i] = null;
+          task.externalRequestIds[i] = null;
+          if (task.externalReceipts) delete task.externalReceipts[i];
+          if (task.externalRefChecks) delete task.externalRefChecks[i];
+          jobState.markTerminalFailure(task, slot, e, saveStrict);
+        }
+        throw e;
+      } finally {
+        providerModule.releaseSlot();
+      }
+    };
+    report(12, '排队', model.name + ' 共 ' + plan.count + ' 段（目标 ' + plan.target + ' 秒，总价 ¥' + fee.total.toFixed(2)
+      + (fee.extraFee ? '，含拆解/编导费约 ¥' + fee.extraFee.toFixed(2) + '（已付不重复算）' : '')
+      + '，剩余待付生成费 ¥' + remainingCost.toFixed(2) + '），并发 ' + concurrency + ' 条，排队不预扣…');
+    const segPaths = await Promise.all(plan.segmentSeconds.map((_, i) => runSeg(i)));
+    let outPath = finalPath;
+    // 拼接+裁尾+烧字幕合并至多一次编码、保原分辨率原帧率；单段无处理
+    // 直接复制官网原文件。旧链 assemble→trimToDuration→burnSubtitleText
+    // 最多三次重编码，是成片糊的主因之一。
+    const burnFilter = (kd.burnSubtitle && kd.dialogue)
+      ? media.buildBurnFilter(kd.dialogue, plan.target) : '';
+    if (plan.count > 1) report(90, '拼接', '正在拼接 ' + plan.count + ' 段（一次编码）…');
+    if (burnFilter) report(95, '烧字幕', '烧字幕与拼接合并同一次编码…');
+    try {
+      await media.assemblePlanned(segPaths, segPaths.map(() => null), finalPath,
+        { targetDuration: plan.target, extraVideoFilter: burnFilter || undefined });
+    } catch (e) {
+      if (!burnFilter) throw e;
+      report(95, '烧字幕', '字幕没烧上（' + String(e.message || e).slice(0, 60) + '），保留无字幕成片');
+      await media.assemblePlanned(segPaths, segPaths.map(() => null), finalPath,
+        { targetDuration: plan.target });
+    }
+    const info = await media.probeVideo(outPath);
+    /* 实扣/预计都写总价（含拆解/编导费），与任务卡、资金明细一致；
+       生成费单列 genCostEst 对账，不再用 plan.cost 覆盖总价。 */
+    task.spent = fee.total;
+    task.estCost = fee.total;
+    task.remainingCostEst = 0;
+    return { finalPath: outPath, duration: info.duration, fellBack: !!chk.fellBack };
+  }
+  if (!key || !key.startsWith('sk-')) throw new Error('还没有配置 API key：请先点顶栏「zzai API」登录，粘贴 sk- 开头的 key');
+  /* v7.15.35 zzai 线反推逐段生成：segmentPrompts[i] 与 segmentSeconds[i]
+     一一绑定逐段提交（每段独立台账槽 revseg{i}，已有任务号只恢复轮询
+     不重提），全部段下载后 assemblePlanned 拼接（同规格 concat copy
+     零编码，规格不一至多一次 crf14 编码并在结果明示 encodes）。
+     段数对不上/任一段超模型范围，提交前整单拦截未扣费。 */
+  if (Array.isArray(kd.segmentPrompts) && kd.segmentPrompts.length) {
+    if (!Array.isArray(kd.segmentSeconds) || kd.segmentSeconds.length !== kd.segmentPrompts.length) {
+      throw new Error('反推段提示词 ' + kd.segmentPrompts.length + ' 段与段时长 ' + (Array.isArray(kd.segmentSeconds) ? kd.segmentSeconds.length : 0) + ' 段对不上，已停下未提交、未扣费（防段提示词错位）');
+    }
+    const segPlan = models.planSegmentPrompts(modelKey, kd.segmentSeconds);
+    if (segPlan.error) throw new Error(segPlan.error);
+    const saveStrictSeg = () => store.saveTasksStrict();
+    const refPathsSeg = (task.files && task.files.refList) || [];
+    const segDir = path.join(store.tasksDir, task.id, 'revsegs');
+    fs.mkdirSync(segDir, { recursive: true });
+    if (!Array.isArray(task.segmentTaskIds)) task.segmentTaskIds = [];
+    const chkSeg = store.ensureOutputDir();
+    if (!chkSeg.ok) throw new Error('成片文件夹不可用（' + (chkSeg.error || '不可写') + '），请重新选一个文件夹');
+    let imageUrlsSeg = null;
+    let spentSeg = 0, spentKnownSeg = true;
+    const segPaths = [];
+    for (let i = 0; i < segPlan.count; i++) {
+      const segPath = path.join(segDir, 'seg' + i + '.mp4');
+      segPaths.push(segPath);
+      if (segFileReady(segPath)) continue; // 已下载段不重生成
+      const slot = 'revseg' + i;
+      const segPrompt = String(kd.segmentPrompts[i]);
+      const beginSeg = jobState.beginAttempt(task, slot, {
+        provider: 'zzai', modelKey, seconds: segPlan.segmentSeconds[i], serverIdempotent: false,
+        existingRemoteTaskId: task.segmentTaskIds[i] || '',
+        fingerprintPayload: { provider: 'zzai', modelKey, seconds: segPlan.segmentSeconds[i],
+          quality: task.quality || '', ratio: task.ratio || '9:16', prompt: segPrompt, refPaths: refPathsSeg },
+      }, saveStrictSeg);
+      if (beginSeg.action === 'blocked') {
+        const e = new Error('第 ' + (i + 1) + ' 段已停下防重复扣费：' + beginSeg.reason);
+        e.submitAmbiguous = !!beginSeg.unknown; e.jobBlocked = true; throw e;
+      }
+      if (beginSeg.isNewAttempt) task.segmentTaskIds[i] = null;
+      let segTaskId = beginSeg.attempt.remoteTaskId || task.segmentTaskIds[i] || null;
+      if (beginSeg.action !== 'resume' || !segTaskId) {
+        if (imageUrlsSeg === null) {
+          imageUrlsSeg = [];
+          try {
+            if (refPathsSeg.length) {
+              report(5, '上传参考图', '正在上传 ' + refPathsSeg.length + ' 张参考图…');
+              for (const fp of refPathsSeg) {
+                if (isCancelled && isCancelled()) throw new Error('已取消');
+                imageUrlsSeg.push(await zzai.uploadFile(base, key, fp));
+              }
+            }
+          } catch (e) { jobState.markNotSubmitted(task, slot, e, saveStrictSeg); throw e; }
+        }
+        report(10 + Math.round((i / segPlan.count) * 70), '提交生成',
+          '正在向 zzai 提交第 ' + (i + 1) + '/' + segPlan.count + ' 段（' + segPlan.segmentSeconds[i] + ' 秒，逐段提示词绑定）…');
+        let subSeg;
+        try {
+          subSeg = await zzai.submitVideo(base, key, {
+            modelKey, prompt: segPrompt, imageUrls: imageUrlsSeg,
+            seconds: segPlan.segmentSeconds[i], resolution: task.quality,
+            ratio: task.ratio || '9:16', maxCost: task.maxCost,
+          });
+          segTaskId = subSeg.taskId;
+        } catch (e) {
+          const cls = jobState.classifySubmitError(e);
+          if (cls === 'rejected') jobState.markRejected(task, slot, e, saveStrictSeg);
+          else {
+            jobState.markUnknown(task, slot, e, saveStrictSeg);
+            e.submitAmbiguous = true;
+            e.message = String(e.message || e) + '（第 ' + (i + 1) + ' 段提交结果未知：可能已建任务扣费，已记入台账。先去 zzai 后台核对，确认没有后再重试）';
+          }
+          throw e;
+        }
+        task.segmentTaskIds[i] = segTaskId;
+        if (subSeg && subSeg.verification && subSeg.verification.dropped && subSeg.verification.dropped.length) {
+          jobState.markSubmitted(task, slot, segTaskId, '', saveStrictSeg);
+          jobState.markBlocked(task, slot, subSeg.verification.note, saveStrictSeg);
+          const e = new Error('第 ' + (i + 1) + ' 段' + subSeg.verification.note);
+          e.jobBlocked = true; throw e;
+        }
+        jobState.markSubmitted(task, slot, segTaskId, '', saveStrictSeg);
+      } else {
+        task.segmentTaskIds[i] = segTaskId;
+        report(20, '恢复轮询', '第 ' + (i + 1) + '/' + segPlan.count + ' 段已有任务号，恢复轮询不重复提交…');
+      }
+      let resultSeg;
+      try {
+        resultSeg = await zzai.pollVideo(base, key, segTaskId, modelKey, (status, prog) => {
+          report(10 + Math.round(((i + (prog || 0) / 100) / segPlan.count) * 75), '生成中',
+            '第 ' + (i + 1) + '/' + segPlan.count + ' 段 ' + status + (prog !== undefined && prog !== null ? ' ' + prog + '%' : '') + '…');
+        }, isCancelled, 3600000);
+      } catch (e) {
+        if (e && e.terminalFailure) { task.segmentTaskIds[i] = null; jobState.markTerminalFailure(task, slot, e, saveStrictSeg); }
+        else jobState.markPolling(task, slot, saveStrictSeg);
+        throw e;
+      }
+      jobState.markDownloading(task, slot, saveStrictSeg);
+      await zzai.downloadFile(resultSeg.url, segPath, {});
+      if (!segFileReady(segPath)) {
+        try { fs.unlinkSync(segPath); } catch { /* ignore */ }
+        throw new Error('第 ' + (i + 1) + ' 段下载下来是空文件，任务号已保留，点重试只重新下载、不重新生成');
+      }
+      if (resultSeg.cost !== null && resultSeg.cost !== undefined) spentSeg += Number(resultSeg.cost) || 0;
+      else spentKnownSeg = false;
+      jobState.markSucceeded(task, slot, resultSeg.cost, saveStrictSeg);
+    }
+    const safeNameSeg = (task.name || '反推重新生成').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || '反推重新生成';
+    const finalPathSeg = path.join(chkSeg.dir, `${safeNameSeg}_${task.id.slice(-6)}.mp4`);
+    report(90, '拼接', '正在拼接 ' + segPlan.count + ' 段（同规格零编码 concat copy）…');
+    const asm = await media.assemblePlanned(segPaths, segPaths.map(() => null), finalPathSeg,
+      { targetDuration: segPlan.target });
+    task.assembleInfo = { encodes: asm.encodes, concatCopy: !!asm.concatCopy, copied: !!asm.copied };
+    media.applyPostProcessState(task, { rawSaved: true, skipped: true, reason: 'raw-saved' });
+    const infoSeg = await media.probeVideo(finalPathSeg);
+    if (spentKnownSeg && spentSeg > 0) {
+      const feeSeg = totalWithExtraFee(task, roundCent(spentSeg), true);
+      task.genSpent = roundCent(spentSeg);
+      task.extraFeeEst = feeSeg.extraFee || undefined;
+      task.spent = feeSeg.total;
+      if (task.estCost === null || task.estCost === undefined) task.estCost = feeSeg.total;
+    } else task.spent = null;
+    return { finalPath: finalPathSeg, duration: infoSeg.duration, fellBack: !!chkSeg.fellBack };
+  }
+  /* 状态机+幂等台账（job-state.js）：提交前先落意图（submitting+幂等键
+     +参数指纹），已有 zzai 任务号恢复轮询不重复提交，终态失败清号后
+     新尝试，提交结果未知拦截待对账。zzai 未核实支持服务端幂等键，
+     不假装服务端去重，靠台账状态拦截重复提交。 */
+  const saveStrict = () => store.saveTasksStrict();
+  const refPathsDirect = (task.files && task.files.refList) || [];
+  const begin = jobState.beginAttempt(task, 'direct', {
+    provider: 'zzai', modelKey, seconds: task.sourceDuration, serverIdempotent: false,
+    existingRemoteTaskId: task.zzaiTaskId || '',
+    fingerprintPayload: {
+      provider: 'zzai', modelKey, seconds: task.sourceDuration,
+      quality: task.quality || '', ratio: task.ratio || '9:16',
+      prompt: kd.prompt || task.script || '', refPaths: refPathsDirect,
+      maxCost: task.maxCost || null,
+    },
+  }, saveStrict);
+  if (begin.action === 'blocked') {
+    const e = new Error('已停下防重复扣费：' + begin.reason);
+    e.submitAmbiguous = !!begin.unknown;
+    e.jobBlocked = true;
+    throw e;
+  }
+  if (begin.isNewAttempt) {
+    task.zzaiTaskId = ''; task.zzaiTaskMeta = null;
+    delete task.zzaiReceipt; delete task.zzaiRefCheck; delete task.zzaiRefDropped;
+  }
+  let taskId = begin.attempt.remoteTaskId || task.zzaiTaskId || null;
+  if (task.zzaiRefDropped && begin.action === 'resume') {
+    // 上次回执已确认参考被丢弃（或崩溃在标 blocked 之前）：停下不轮询
+    jobState.markBlocked(task, 'direct', task.zzaiRefDropped, saveStrict);
+    const e = new Error(task.zzaiRefDropped);
+    e.jobBlocked = true;
+    throw e;
+  }
+  if (begin.action === 'resume' && taskId) {
+    task.zzaiTaskId = taskId;
+    task.zzaiTaskMeta = { modelKey, seconds: task.sourceDuration };
+    report(30, '恢复轮询', '已有 zzai 任务号，恢复轮询不重复提交、不重复扣费（task_id：' + taskId + '）…');
+  } else {
+    // ① 参考图上传（本地路径 → 签名 URL）；上传失败还没提交，不算结果未知
+    const imageUrls = [];
+    try {
+      if (refPathsDirect.length) {
+        report(5, '上传参考图', `正在上传 ${refPathsDirect.length} 张参考图…`);
+        for (const 
