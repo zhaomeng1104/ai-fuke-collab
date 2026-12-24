@@ -1,0 +1,1035 @@
+;
+  }
+  function renderZzaiDialog() {
+    var out = $('zzaiLoggedOutBox'), inn = $('zzaiLoggedInBox');
+    if (!out || !inn) return;
+    out.classList.toggle('hidden', !!settings.hasKey);
+    inn.classList.toggle('hidden', !settings.hasKey);
+    if (settings.hasKey) {
+      var keyEl = $('zzaiKeyMasked');
+      if (keyEl) keyEl.textContent = settings.maskedKey || '';
+      var balEl = $('zzaiBalanceText');
+      if (balEl) balEl.textContent = accountBalanceText('zzai');
+      var noteEl = $('zzaiBalanceNote');
+      if (noteEl) noteEl.textContent = accountAccessInfo('zzai').has ? '（平台总余额，账户额度换算；生成 key 本身读不到总余额）' : '（在下方“平台总余额”区填系统访问令牌+用户ID）';
+      var linkRow = $('zzaiBalanceLinkRow');
+      if (linkRow) linkRow.classList.toggle('hidden', accountAccessInfo('zzai').has && !accountBalances.zzai.invalid);
+    }
+  }
+  var PROVIDER_KEY_UI = [
+    { provider: 'cangyuan', group: 'video', label: '沧元传统 VIDEO 分组', input: 'cangyuanVideoKeyInput', state: 'cangyuanVideoKeyState', save: 'cangyuanVideoSaveBtn', clear: 'cangyuanVideoClearBtn' },
+    { provider: 'cangyuan', group: 'smart', label: '沧元智能路由分组', input: 'cangyuanSmartKeyInput', state: 'cangyuanSmartKeyState', save: 'cangyuanSmartSaveBtn', clear: 'cangyuanSmartClearBtn' },
+    { provider: 'manxiaobai', group: 'seedance', label: '漫小白 Seedance 分组', input: 'manxiaobaiSeedanceKeyInput', state: 'manxiaobaiSeedanceKeyState', save: 'manxiaobaiSeedanceSaveBtn', clear: 'manxiaobaiSeedanceClearBtn' },
+    { provider: 'manxiaobai', group: 'video', label: '漫小白视频分组', input: 'manxiaobaiVideoKeyInput', state: 'manxiaobaiVideoKeyState', save: 'manxiaobaiVideoSaveBtn', clear: 'manxiaobaiVideoClearBtn' },
+    { provider: 'liangzi86318', group: 'default', label: '86318量子跃迁', input: 'liangzi86318KeyInput', state: 'liangzi86318KeyState', save: 'liangzi86318SaveBtn', clear: 'liangzi86318ClearBtn' }
+  ];
+  function renderProviderKeyBoxes() {
+    PROVIDER_KEY_UI.forEach(function (cfg) {
+      var info = providerKeyInfo(cfg.provider, cfg.group);
+      var st = $(cfg.state);
+      if (st) st.textContent = info.has ? ('已配置：' + (info.masked || '')) : '未配置';
+      var clr = $(cfg.clear);
+      if (clr) clr.classList.toggle('hidden', !info.has);
+    });
+    var conc = $('cangyuanConcurrencyInput');
+    if (conc && document.activeElement !== conc) conc.value = settings.cangyuanConcurrency || 10;
+    var tconc = $('taskConcurrencyInput');
+    if (tconc && document.activeElement !== tconc) tconc.value = settings.taskConcurrency || 20;
+  }
+  function renderCangyuanBox() { renderProviderKeyBoxes(); }
+  /* 平台总余额（账户令牌）三家配置框：令牌输入永不回填（主进程只回
+     遮罩），用户ID可回填；保存先真验证，成功才存（主进程保证）。 */
+  var ACCOUNT_ACCESS_UI = [
+    { provider: 'zzai', label: 'zzai', token: 'zzaiAccountTokenInput', userId: 'zzaiAccountUserIdInput', state: 'zzaiAccountState', balance: 'zzaiAccountBalance', msg: 'zzaiAccountMsg', save: 'zzaiAccountSaveBtn', clear: 'zzaiAccountClearBtn' },
+    { provider: 'cangyuan', label: '沧元', token: 'cangyuanAccountTokenInput', userId: 'cangyuanAccountUserIdInput', state: 'cangyuanAccountState', balance: 'cangyuanAccountBalance', msg: 'cangyuanAccountMsg', save: 'cangyuanAccountSaveBtn', clear: 'cangyuanAccountClearBtn' },
+    { provider: 'manxiaobai', label: '漫小白', token: 'manxiaobaiAccountTokenInput', userId: 'manxiaobaiAccountUserIdInput', state: 'manxiaobaiAccountState', balance: 'manxiaobaiAccountBalance', msg: 'manxiaobaiAccountMsg', save: 'manxiaobaiAccountSaveBtn', clear: 'manxiaobaiAccountClearBtn' }
+  ];
+  function renderAccountAccessBoxes() {
+    ACCOUNT_ACCESS_UI.forEach(function (cfg) {
+      var info = accountAccessInfo(cfg.provider);
+      var st = $(cfg.state);
+      if (st) st.textContent = info.has ? ('已配置：' + (info.masked || '') + ' · 用户ID ' + info.userId) : '未配置（未填令牌）';
+      var bal = $(cfg.balance);
+      if (bal) bal.textContent = cfg.label + '平台总余额：' + accountBalanceText(cfg.provider);
+      var uid = $(cfg.userId);
+      if (uid && document.activeElement !== uid && info.userId) uid.value = info.userId;
+      var clr = $(cfg.clear);
+      if (clr) clr.classList.toggle('hidden', !info.has);
+    });
+  }
+  function openZzaiDialog(scrollToAccount) {
+    renderZzaiDialog();
+    renderProviderKeyBoxes();
+    renderAccountAccessBoxes();
+    var d = $('zzaiLoginDialog');
+    if (d && !d.open) d.showModal();
+    if (scrollToAccount) {
+      var sec = $('accountAccessSection');
+      if (sec) setTimeout(function () { sec.scrollIntoView({ block: 'start' }); }, 60);
+    }
+    refreshBalance(true).then(function () { renderZzaiDialog(); renderProviderKeyBoxes(); renderAccountAccessBoxes(); });
+  }
+
+  /* ================= 模型选择弹窗（客户端 5 个 zzai 模型） ================= */
+  function modelById(id) { return getModel(id); }
+  function renderModelPicker() {
+    var grid = $('modelPickGrid');
+    if (!grid) return;
+    var purpose = modelPurposeForCtx(modelCtx);
+    /* 旧线清理：HappyWan/vidu/kl4 等 legacy 线不再出现在选择列表
+       （慢/贵/已被主力线取代）；模型注册表保留，老任务仍能跑、能看。
+       当前已选中的旧线仍显示，方便用户看清并换走。 */
+    var list = MODELS.filter(function (m) { return modelSupportsPurpose(m, purpose) && (!m.legacy || modSel[modelCtx] === m.key); });
+    if (modelCtx === 'wall' && modelFilterDur !== null) {
+      list = list.filter(function (m) { return modelDurationFits(m, modelFilterDur); });
+    }
+    var frameEff = (modelCtx === 'frame') ? frameEffDur() : null;
+    grid.innerHTML = list.map(function (m) {
+      var sel = modSel[modelCtx] === m.key;
+      var dis = frameEff !== null && !isExternalModel(m) && (frameEff < m.secondsMin || frameEff > m.secondsMax);
+      var disNote = dis ? '<span class="cp-note-red">当前实际生成 ' + frameEff + ' 秒，这个 zzai 模型支持 ' + m.secondsMin + '–' + m.secondsMax + ' 秒，选不了</span>' : '';
+      var keyNote = isExternalModel(m)
+        ? (hasProviderKeyForModel(m) ? '分组 key 已配置' : '未配置分组 key')
+        : (settings.hasKey ? 'zzai key 已配置' : '未配置 zzai key');
+      var segNote = isExternalModel(m) && m.segmentSeconds ? ('自动分段：约 ' + m.segmentSeconds + ' 秒/段') : (m.fixedSeconds ? '固定 ' + m.fixedSeconds + ' 秒/段' : m.secondsMin + '–' + m.secondsMax + ' 秒');
+      return '<button type="button" class="ckb-pick' + (sel ? ' selected' : '') + '"' + (dis ? ' disabled' : '') + ' data-pick-model="' + esc(m.key) + '">'
+        + '<span class="cp-head"><span class="cp-name">' + esc(m.name) + '</span><span class="cp-chip">' + esc(providerLabel(m.provider)) + ' · ' + esc(m.groupLabel || m.group || '') + '</span><span class="cp-chip">' + esc(m.billing) + '</span><span class="cp-check">✓</span></span>'
+        + '<span class="cp-sub">' + esc(m.rankLabel) + ' · ' + esc(keyNote) + (m.legacy ? ' · 旧线' : '') + '</span>'
+        + disNote
+        + (sel ? '<span class="cp-detail">'
+          + '<span class="cp-row"><span>每秒/按条价</span><b>' + esc(m.priceRange) + '</b></span>'
+          + '<span class="cp-row"><span>参数支持</span><b>' + esc(segNote) + '，' + esc(m.resolutions.join(' / ')) + '，' + (modelSupportsFace(m) ? '支持人脸' : '不支持人脸') + '</b></span>'
+          + '<span class="cp-row"><span>参考素材</span><b>图≤' + (m.maxImages === null || m.maxImages === undefined ? '—' : m.maxImages) + ' · 视频≤' + (m.maxVideos === null || m.maxVideos === undefined ? '—' : m.maxVideos) + ' · 音频≤' + (m.maxAudios === null || m.maxAudios === undefined ? '—' : m.maxAudios) + '</b></span>'
+          + '<span class="cp-row"><span>人脸支持</span><b>' + esc(m.face) + '</b></span>'
+          + '<span class="cp-row"><span>端口</span><b><code>' + modelEndpoint(m) + '</code> · model ID：<code>' + esc(m.modelId) + (m.altModelId ? ' / ' + esc(m.altModelId) : '') + '</code></b></span>'
+          + '</span>' : '')
+        + '</button>';
+    }).join('');
+    renderPortBox();
+  }
+  function modelPortText(m) {
+    if (isExternalModel(m)) {
+      return '端口：<code>' + modelEndpoint(m) + '</code> · model ID：<code>' + esc(m.modelId) + (m.altModelId ? ' / ' + esc(m.altModelId) : '') + '</code> · ' + esc(providerLabel(m.provider)) + '「' + esc(m.groupLabel || m.group) + '」key' + (hasProviderKeyForModel(m) ? '已配置' : '未配置') + ' · 本地参考素材另需 zzai key 上传';
+    }
+    return '端口：<code>' + modelEndpoint(m) + '</code> · model ID：<code>' + esc(m.modelId) + '</code> · 本机用 zzai key 调用';
+  }
+  function renderPortBox() {
+    var box = $('modelPortBox');
+    if (!box) return;
+    var m = getModel(modSel[modelCtx]);
+    box.innerHTML = '<b>' + esc(providerLabel(m.provider)) + ' · ' + esc(m.groupLabel || m.group || '') + '</b> · ' + modelPortText(m)
+      + '<br>时长 ' + m.secondsMin + '–' + m.secondsMax + ' 秒' + (isExternalModel(m) && m.segmentSeconds ? '（目标更长自动分段拼接）' : '') + ' · 分辨率 ' + esc(m.resolutions.join(' / '))
+      + '<br>人脸：' + esc(m.face)
+      + '<br>' + (isExternalModel(m) ? '费用按段价/秒价本地精确计算，改时长/数量实时重算。' : '费用以 zzai 预估接口返回为准，改模型 / 时长 / 分辨率实时重算。');
+  }
+  function openModelPicker(ctx) {
+    if (ctx === 'frame' && frameEffDur() === null) { toast('先上传对标视频读到时长，模型会自动匹配'); return; }
+    modelCtx = ctx;
+    renderModelPicker();
+    var d = $('modelDialog');
+    if (d && !d.open) d.showModal();
+  }
+  function syncModelField(ctx) {
+    var fields = document.querySelectorAll('[data-model-field="' + ctx + '"]');
+    if (!fields.length) return;
+    var m = getModel(modSel[ctx]);
+    fields.forEach(function (field) {
+      if (ctx === 'sd') {
+        field.innerHTML = '<span id="sdModelName">' + esc(m.name) + '</span><span class="sd-chev">▾</span>';
+      } else {
+        field.innerHTML = '<b>' + esc(m.name) + '</b> <span class="mf-sub">' + esc(m.rankLabel) + ' · ' + esc(providerLabel(m.provider)) + ' · ' + esc(m.resolutions.join('/')) + '</span><span class="mf-change">换模型</span>';
+      }
+    });
+  }
+  function syncModule(ctx) {
+    syncModelField(ctx);
+    var portIds = { gen: 'genPortLine', prod: 'prodPortLine', frame: 'framePortLine', rev: 'revPortLine', wall: 'wallPortLine' };
+    var port = $(portIds[ctx]);
+    if (port) port.innerHTML = modelPortText(getModel(modSel[ctx]));
+    if (ctx === 'gen') renderGenFee();
+    if (ctx === 'prod') renderProdFee();
+    if (ctx === 'frame') renderFrameFee();
+    if (ctx === 'wall') renderTdFee();
+    if (ctx === 'sd') syncSdModel();
+  }
+
+  /* ================= 模板墙（模板生视频页） ================= */
+  function wallCardHtml(w) {
+    var tpl = null;
+    for (var i = 0; i < TPLS.length; i++) if (TPLS[i].id === w.tpl) { tpl = TPLS[i]; break; }
+    var name = tpl ? tpl.name : ('模板 ' + w.tpl);
+    return '<article class="wall-card" data-tpl="' + esc(w.tpl) + '" tabindex="0">'
+      + '<img class="cover" src="' + esc(w.img) + '" alt="' + esc(name) + '" loading="lazy">'
+      + '<video class="wc-video" loop playsinline preload="none" data-vsrc="' + esc(w.video) + '"></video>'
+      + '<span class="wc-cat"><span class="c1">' + esc(w.cat) + '</span><span class="c2">带货</span></span>'
+      + '<button type="button" class="wc-mute" data-wall-mute aria-label="静音" title="静音">🔊</button>'
+      + '<span class="wc-dur">' + esc(w.dur) + '秒</span>'
+      + '<span class="wc-prod"><img src="' + esc(w.prod) + '" alt="产品图" loading="lazy"></span>'
+      + '<span class="wc-hover"><span class="wc-act" data-act="lines">替换对白</span><span class="wc-act" data-act="product">替换产品</span><span class="wc-act" data-act="person">替换人物</span><span class="wc-act main" data-act="same">做同款</span><span class="wc-act" data-act="scene">替换场景</span><span class="wc-act" data-act="points">替换卖点</span></span>'
+      + '</article>';
+  }
+  /* 本机发布的模板要出现在墙的最前面（A-36）：把 userTpls 映射成墙条目，
+     排在内置 WALL 前面；模板详情按 id 查 allTpls（含 userTpls）能找到名字 */
+  /* 旧类目 -> 原站 20 类目（本机发布的老模板类目也要映射，筛选才找得到） */
+  var TPL_CAT_MAP = { '家居日用': '家居日用', '车载汽配': '汽车用品', '3C数码': '数码家电', '服饰内衣': '服饰鞋包', '鞋靴箱包': '服饰鞋包', '运动户外': '运动户外', '玩具潮玩': '母婴玩具', '宠物用品': '宠物用品', '母婴用品': '母婴玩具', '珠宝配饰': '珠宝配饰', '美妆个护': '美妆个护', '通用': '通用', '生活家电': '数码家电', '其他': '其他', '食品饮料': '食品饮料', '五金工具': '工业品', '健康保健': '健康保健' };
+  function tplCatOf(c) { return TPL_CAT_MAP[c] || c; }
+  function wallUserEntries() {
+    return userTpls.map(function (u) {
+      return { tpl: u.id, cat: tplCatOf(u.cat), dur: u.dur, img: u.img, prod: u.prodImg, prodImgs: u.prodImg ? [u.prodImg] : [], video: u.video || '' };
+    });
+  }
+  /* A-42：模板墙分批渲染（原站首批 40 张，无限滚动）：每批 40 张，
+     滚到底部（哨兵 IntersectionObserver）或点“加载更多”再追加一批；
+     只追加新卡片，不重画已渲染的卡片，免得打断正在懒加载的视频。 */
+  var WALL_BATCH = 40;
+  var wallShown = WALL_BATCH, tplWallShown = WALL_BATCH;
+  var wallCurrentList = [], tplWallCurrentList = [];
+  var wallMoreObs = null, tplWallMoreObs = null;
+  /* v7.4 S1 竞态：追加一批是同步 DOM 操作，但随后 40 张卡片的视频懒加载
+     会形成风暴、主线程忙约数秒；这期间“加载更多”按钮和滚动哨兵可能同时
+     触发 showMoreWall（重复追加/状态竞争），CDP 的点击求值也可能被拖慢。
+     追加期间置 appending 标志并临时禁用按钮，哨兵/按钮在这 500ms 内触发
+     的追加只记一次、500ms 后补追加一次；视频懒加载的触发范围也从 400px
+     收窄到 100px，减少屏外视频同时起载。断言不变：仍是 131 张 + “到底啦”。 */
+  function renderWall() {
+    var grid = $('wallGrid');
+    if (!grid) return;
+    var cats = $('wallCats');
+    if (cats) {
+      cats.innerHTML = WALL_CATS.map(function (c) {
+        return '<button type="button" class="wall-cat' + (c === wallCat ? ' active' : '') + '" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
+      }).join('');
+    }
+    wallCurrentList = wallUserEntries().concat(WALL).filter(function (w) { return wallCat === '不限类目' || w.cat === wallCat; });
+    wallShown = WALL_BATCH;
+    grid.innerHTML = wallCurrentList.length ? wallCurrentList.slice(0, wallShown).map(wallCardHtml).join('') : '<div class="empty" style="grid-column:1/-1;padding:30px">当前筛选条件下暂无数据，换个标签试试吧！</div>';
+    bindWallVideos(grid);
+    renderWallMore('wall');
+    bindWallMoreObserver('wall');
+  }
+  function renderTplWall() {
+    var grid = $('tplWallGrid');
+    if (!grid) return;
+    var cats = $('tplWallCats');
+    if (cats) {
+      cats.innerHTML = WALL_CATS.map(function (c) {
+        return '<button type="button" class="wall-cat' + (c === tplWallCat ? ' active' : '') + '" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
+      }).join('');
+    }
+    tplWallCurrentList = wallUserEntries().concat(WALL).filter(function (w) { return tplWallCat === '不限类目' || w.cat === tplWallCat; });
+    tplWallShown = WALL_BATCH;
+    grid.innerHTML = tplWallCurrentList.length ? tplWallCurrentList.slice(0, tplWallShown).map(wallCardHtml).join('') : '<div class="empty" style="grid-column:1/-1;padding:30px">当前筛选条件下暂无数据，换个标签试试吧！</div>';
+    bindWallVideos(grid);
+    renderWallMore('tpl');
+    bindWallMoreObserver('tpl');
+  }
+  var wallAppending = false, tplWallAppending = false; // v7.4 S1：追加进行中标志（见上）
+  var wallRetryPending = false, tplWallRetryPending = false; // 哨兵触发的补追加只记一次，防级联
+  /* 追加下一批（“加载更多”按钮和滚动哨兵共用入口；已全部显示时是空操作）。
+     fromObserver=true 表示滚动哨兵触发：追加进行中时只记一次补追加；
+     按钮点击触发（fromObserver 为空）进行中时直接丢弃——按钮在追加期间
+     是禁用的，点一次只追加一批。 */
+  function showMoreWall(which, fromObserver) {
+    var isTpl = which === 'tpl';
+    if (isTpl ? tplWallAppending : wallAppending) {
+      if (fromObserver && !(isTpl ? tplWallRetryPending : wallRetryPending)) {
+        if (isTpl) tplWallRetryPending = true; else wallRetryPending = true;
+        setTimeout(function () {
+          if (isTpl) tplWallRetryPending = false; else wallRetryPending = false;
+          showMoreWall(which, true);
+        }, 600);
+      }
+      return;
+    }
+    var list = isTpl ? tplWallCurrentList : wallCurrentList;
+    var shown = isTpl ? tplWallShown : wallShown;
+    if (shown >= list.length) { renderWallMore(which); return; }
+    if (isTpl) tplWallAppending = true; else wallAppending = true;
+    var grid = $(isTpl ? 'tplWallGrid' : 'wallGrid');
+    if (!grid) { if (isTpl) tplWallAppending = false; else wallAppending = false; return; }
+    var next = Math.min(list.length, shown + WALL_BATCH);
+    var tmp = document.createElement('div');
+    tmp.innerHTML = list.slice(shown, next).map(wallCardHtml).join('');
+    var nodes = Array.prototype.slice.call(tmp.children);
+    nodes.forEach(function (n) { grid.appendChild(n); });
+    bindWallVideos(grid, nodes);
+    if (isTpl) tplWallShown = next; else wallShown = next;
+    renderWallMore(which);
+    setTimeout(function () {
+      if (isTpl) tplWallAppending = false; else wallAppending = false;
+      renderWallMore(which);
+    }, 500);
+  }
+  /* “加载更多”条 + “到底啦”尾巴的显隐：还有剩余才显示加载条，
+     全部显示完才显示“到底啦”；筛空时两个都不显示（只留筛空提示） */
+  function renderWallMore(which) {
+    var isTpl = which === 'tpl';
+    var list = isTpl ? tplWallCurrentList : wallCurrentList;
+    var shown = isTpl ? tplWallShown : wallShown;
+    var hasMore = shown < list.length;
+    var wrap = $(isTpl ? 'tplWallMoreWrap' : 'wallMoreWrap');
+    var end = $(isTpl ? 'tplWallEnd' : 'wallEnd');
+    /* 模板页没有“加载更多”按钮/计数：wrap 只是滚动哨兵，还有剩余时露出来触发自动追加 */
+    if (wrap) wrap.style.display = (list.length && hasMore) ? '' : 'none';
+    if (end) end.style.display = (list.length && !hasMore) ? '' : 'none';
+  }
+  /* 滚动到底部自动追加：哨兵是“加载更多”条本身，进入视口附近即追加一批 */
+  function bindWallMoreObserver(which) {
+    var isTpl = which === 'tpl';
+    if (isTpl ? tplWallMoreObs : wallMoreObs) return;
+    var wrap = $(isTpl ? 'tplWallMoreWrap' : 'wallMoreWrap');
+    if (!wrap || !('IntersectionObserver' in window)) return;
+    var obs = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) { if (en.isIntersecting) showMoreWall(which, true); });
+    }, { rootMargin: '600px' });
+    obs.observe(wrap);
+    if (isTpl) tplWallMoreObs = obs; else wallMoreObs = obs;
+  }
+  function ensureWallVideo(card) {
+    if (!card) return null;
+    var v = card.querySelector('.wc-video');
+    if (!v) return null;
+    var src = v.getAttribute('data-vsrc');
+    if (src && !v.getAttribute('src')) {
+      v.src = src;
+      v.load();
+      v.addEventListener('loadeddata', function () { v.classList.add('ready'); }, { once: true });
+      v.addEventListener('error', function () { v.style.display = 'none'; }, { once: true });
+    }
+    return v;
+  }
+  function playWallVideo(card) {
+    var v = ensureWallVideo(card);
+    if (!v || !v.getAttribute('src')) return;
+    card.__wallWantPlay = true;
+    var tryPlay = function () {
+      if (!card.__wallWantPlay) return;
+      var pr = v.play();
+      if (pr && pr.catch) pr.catch(function () {});
+    };
+    if (v.readyState >= 2) tryPlay();
+    else {
+      v.addEventListener('canplay', tryPlay, { once: true });
+      v.addEventListener('loadeddata', tryPlay, { once: true });
+    }
+  }
+  function sweepVisibleWallVideos(cards) {
+    var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    Array.prototype.forEach.call(cards || [], function (c) {
+      if (!c || !c.getBoundingClientRect) return;
+      var r = c.getBoundingClientRect();
+      if (r.bottom >= -100 && r.top <= vh + 100 && r.right >= 0 && r.left <= (window.innerWidth || 0)) ensureWallVideo(c);
+    });
+  }
+  function bindWallVideos(grid, nodes) {
+    if (!grid) return;
+    var cards = nodes || grid.querySelectorAll('.wall-card');
+    // 全量重渲染时断开旧 observer，避免旧卡片/重复观察；追加批次复用同一 observer。
+    if (!nodes && grid.__wallObs) { grid.__wallObs.disconnect(); grid.__wallObs = null; }
+    if ('IntersectionObserver' in window && !grid.__wallObs) {
+      grid.__wallObs = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          if (!en.isIntersecting) return;
+          ensureWallVideo(en.target);
+          grid.__wallObs.unobserve(en.target);
+        });
+      }, { rootMargin: '100px' }); // v7.4 S1：400px 会让屏外 40 张卡的视频同时起载，收窄到 100px
+    }
+    Array.prototype.forEach.call(cards, function (c) {
+      if (grid.__wallObs) grid.__wallObs.observe(c);
+      if (!c.__wallHover) { c.__wallHover = true;
+        c.addEventListener('mouseenter', function () { playWallVideo(c); });
+        c.addEventListener('mouseleave', function () {
+          c.__wallWantPlay = false;
+          var v = c.querySelector('.wc-video'); if (v) v.pause();
+        });
+      }
+    });
+    // IO 首次回调可能因渲染/显隐时序错过首屏卡片；下一帧按真实位置补扫，
+    // 悬停/静音点击也都会 ensureWallVideo，不再依赖 IO 单点触发。
+    if (window.requestAnimationFrame) window.requestAnimationFrame(function () { sweepVisibleWallVideos(cards); });
+    else setTimeout(function () { sweepVisibleWallVideos(cards); }, 0);
+  }
+  function allTpls() {
+    var base = (typeof TPLS !== 'undefined' ? TPLS : []).slice();
+    userTpls.forEach(function (u) { var c = {}; for (var k in u) c[k] = u[k]; c.cat = tplCatOf(u.cat); base.push(c); });
+    return base;
+  }
+  function curTpl() {
+    var list = allTpls();
+    for (var i = 0; i < list.length; i++) if (list[i].id === tdTplId) return list[i];
+    return list[0] || null;
+  }
+  /* 沧元模板线自动拼接：kl4 每段 11 秒、vidu 每段 15 秒，段数向上取整，
+     总价 = 单价 × 段数（与主进程 cangyuan.planTemplateSegments 同口径） */
+  function cyTplPlan(modelKey, target) {
+    var m = getModel(modelKey);
+    var plan = externalPlan(m, target);
+    if (!plan) return null;
+    return { unit: m.unitPrice || 0, seg: m.segmentSeconds || m.secondsMax, count: plan.count, cost: plan.cost, segmentSeconds: plan.segmentSeconds };
+  }
+  function tdTargetSeconds(t) {
+    var v = parseInt(($('tdTargetDur') || {}).value, 10) || 0;
+    return v > 0 ? v : t.dur;
+  }
+  function renderTdFee() {
+    var t = curTpl();
+    if (!t) return;
+    var c = Math.max(1, Math.min(50, parseInt(($('tdCount') || {}).value, 10) || 1));
+    var m = getModel(modSel.wall);
+    autoFitRes('wall');
+    var res = effRes('wall');
+    var ratio = activeSegVal('tdRatioSeg', 'data-td-ratio') || '9:16';
+    var targetDur = tdTargetSeconds(t);
+    var est = requestUnitEst('wall', { modelKey: m.key, seconds: targetDur, res: res, ratio: ratio, prompt: estPromptFor('wall', { dur: targetDur }) });
+    var resNote = $('wallResNote');
+    if (resNote) resNote.textContent = resNoteText('wall');
+    var box = $('tdFeeBox');
+    if (!box) return;
+    var genLine, totalLine;
+    var cyPlan = cyTplPlan(m.key, targetDur);
+    if (cyPlan) {
+      genLine = esc(m.name) + ' · 目标 ' + targetDur + ' 秒 = ' + cyPlan.count + ' 段（' + cyPlan.segmentSeconds.join('+') + ' 秒）= ¥' + cyPlan.cost.toFixed(2) + '/条 × ' + c + ' 条（自动拼接）';
+      totalLine = '约 ¥' + (cyPlan.cost * c + decomposeFeeEst()).toFixed(2);
+    } else if (est.state === 'ok') {
+      genLine = esc(m.name) + ' · ' + res + ' 单条预估 ' + unitFeeText(est) + ' × ' + targetDur + ' 秒 × ' + c + ' 条';
+      totalLine = totalFeeText(est, c, decomposeFeeEst(), false);
+    } else if (est.state === 'pending') {
+      genLine = esc(m.name) + ' · ' + res + ' 正在预估…';
+      totalLine = '正在预估…';
+    } else {
+      genLine = esc(m.name) + ' · ' + res + ' ' + (est.noKey ? '配置 zzai key 后显示预估费用' : '预估接口暂不可用，每秒价：' + esc(m.priceRange));
+      totalLine = '—';
+    }
+    box.innerHTML = '<div class="fr"><span>拆解重写:</span><b>模板拆解 + 提示词重写</b><span class="ret">' + decomposeFeeText() + '</span></div>'
+      + '<div class="fr"><span>视频生成:</span><b>' + genLine + '</b><span class="ret">失败退还</span></div>'
+      + '<div class="fr"><span>预计费用:</span><b>' + totalLine + '</b><span class="ret">含拆解重写费（一次拆解共用，金额见上行）· 改模型 / 分辨率 / 数量实时重算</span></div>';
+  }
+  /* 模板产品素材（原站样式）：60×60 方形缩略图排在“+”框左侧，中央叠加
+     白色垃圾桶删除按钮，不显示文件名/大小；配额三段式 (9图 0视 0音），
+     每加一张图减 1 图，删图加回来。只做显示和扣减，不拦提交。 */
+  var TD_TRASH_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></svg>';
+  function tdMediaKind(f) {
+    /* v7.3：按 MIME 判类型（跟网页版 f.type.indexOf('image/') 同口径），扩展名只作兜底。
+       旧实现只认 6 种图片扩展名，.jfif、.heic、.tif、无扩展名一律判成音频显示成 ♪。
+       原生对话框返回的 type 由主进程按扩展名映射给出（main.js MIME_BY_EXT，含
+       jfif/heic/tif）；e2e 桩也按同样映射补 type。 */
+    var t = (f.type || '').toLowerCase();
+    if (t.indexOf('image/') === 0) return 'img';
+    if (t.indexOf('video/') === 0) return 'video';
+    if (t.indexOf('audio/') === 0) return 'audio';
+    var n = (f.name || '').toLowerCase();
+    if (/\.(png|jpe?g|jfif|gif|webp|bmp|avif|heic|heif|tiff?|svg)$/.test(n)) return 'img';
+    if (/\.(mp4|mov|mkv|webm)$/.test(n)) return 'video';
+    return 'audio';
+  }
+  function renderTdMedia() {
+    var box = $('tdProdMediaChips');
+    if (box) box.innerHTML = tdRefs.media.map(function (x, i) {
+      var k = tdMediaKind(x);
+      var inner = k === 'img' ? '<img src="' + esc(fileUrl(x.path)) + '" alt="">'
+        : (k === 'video' ? '<video src="' + esc(fileUrl(x.path)) + '" muted playsinline preload="metadata"></video>'
+        : '<span class="td-thumb-audio">♪</span>');
+      return '<span class="td-thumb">' + inner + '<button type="button" class="td-thumb-del" data-tdmedia-del="' + i + '" aria-label="删除这张素材">' + TD_TRASH_SVG + '</button></span>';
+    }).join('');
+    var note = $('tdMatNote');
+    if (note) note.textContent = '(' + Math.max(0, 9 - tdRefs.media.length) + '图 0视 0音)';
+    /* R-T1（2026-12-09）：模板弹窗照抄商品页的 3–5 张引导——0 张显示静态
+       建议，≥1 张按张数分级提示（prodImgNoteText，与商品页同一文案） */
+    var tin = $('tdImgNote');
+    if (tin) tin.textContent = tdRefs.media.length ? prodImgNoteText(tdRefs.media.length) : '产品图建议 3–5 张：1 张模型看不懂外观，太多会理解混乱';
+  }
+  function renderTdFav() {
+    var on = !!favTpls[tdTplId];
+    var star = $('tdFavStar'), txt = $('tdFavText'), btn = $('tdFavBtn');
+    if (star) star.textContent = on ? '★' : '☆';
+    if (txt) txt.textContent = on ? '取消收藏' : '加入收藏';
+    if (btn) btn.classList.toggle('is-active', on);
+  }
+  function openTplDetail(tplId, act) {
+    tdTplId = tplId; tdAct = act || 'same';
+    tdRefs = { media: [], person: null, scene: null };
+    var t = curTpl();
+    if (!t) return;
+    /* A-08：打开详情时按模板时长过滤模型弹窗 */
+    modelFilterDur = t.dur;
+    /* R-T4（2026-12-09）：当前已选模型不支持该模板时长时，打开时就自动切
+       到第一个适配的模型（照抄框架页 fit 逻辑），而不是等到提交时才 toast
+       拦下——提交处的事后校验随之删掉（见 tdStartBtn）。 */
+    (function () {
+      var cur = getModel(modSel.wall);
+      if (modelSupportsPurpose(cur, 'template') && modelDurationFits(cur, t.dur)) return;
+      var fit = MODELS.filter(function (m) { return modelSupportsPurpose(m, 'template') && !m.legacy && modelDurationFits(m, t.dur); });
+      if (fit.length) modSel.wall = fit[0].key;
+    })();
+    renderTdFav();
+    ['tdProdName','tdDesc'].forEach(function (id) { var e = $(id); if (e) e.value = ''; });
+    var tdCnt = $('tdCount'); if (tdCnt) tdCnt.value = 1;
+    var nameEl = $('tdTitle');
+    if (nameEl) nameEl.textContent = t.name;
+    var catEl = $('tdCatVal');
+    if (catEl) catEl.textContent = t.cat;
+    var catTag = $('tdCatTag');
+    if (catTag) catTag.textContent = t.cat;
+    var durEl = $('tdDurVal');
+    if (durEl) durEl.textContent = t.dur + '秒';
+    /* v7.3：左侧“产品图”改成纵向缩略图列表（原站 3 张，咱们之前只有 1 张）。
+       本条产品图排第一，其余是同类目补图（见 templates.js _prodImgsFor）；
+       本机发布的模板只有 1 张时只显示 1 张。 */
+    var prodBox = $('tdProdImgs');
+    if (prodBox) {
+      var imgs = (t.prodImgs && t.prodImgs.length) ? t.prodImgs : (t.prodImg ? [t.prodImg] : []);
+      prodBox.innerHTML = imgs.map(function (src, i) {
+        return '<img src="' + esc(src) + '" alt="模板产品图' + (i + 1) + '">';
+      }).join('');
+    }
+    var coverEl = $('tdCover');
+    if (coverEl) coverEl.src = t.img;
+    var vidEl = $('tdVideo');
+    tdVideoFailed = false;
+    if (vidEl) {
+      try { vidEl.pause(); } catch (e) {}
+      vidEl.classList.remove('on');
+      vidEl.loop = true;
+      vidEl.muted = false;
+      vidEl.volume = 1;
+      vidEl.removeAttribute('src');
+      if (t.video) { vidEl.src = t.video; vidEl.load(); }
+    }
+    /* 演示视频控制栏 / 时间 / 进度条复位：时间 0:00 / 总时长，进度 0，
+       缓冲圈先显示（有视频才缓冲），中央 ▶，控制栏播放键 ▶，声音开 */
+    var playerEl = $('tdPlayer');
+    if (playerEl) playerEl.classList.remove('playing', 'hide-ctl');
+    tdSetTime(0, t.dur || 0);
+    tdSetProgress(0);
+    tdShowBuffer(!!t.video);
+    var playBtn = $('tdPlayBtn');
+    if (playBtn) playBtn.style.display = '';
+    var playIcon = $('tdPlayIcon');
+    if (playIcon) playIcon.textContent = '▶';
+    var ctlIcon = $('tdCtlPlayIcon');
+    if (ctlIcon) ctlIcon.textContent = '▶';
+    var ctlVol = $('tdCtlVol');
+    if (ctlVol) { ctlVol.textContent = '🔊'; ctlVol.setAttribute('aria-label', '静音'); }
+    var loopTgl = $('tdLoopToggle');
+    if (loopTgl) loopTgl.textContent = '循环播放：开';
+    var moreMenu = $('tdMoreMenu');
+    if (moreMenu) moreMenu.classList.add('hidden');
+    var structNote = $('tdStructNote');
+    if (structNote) structNote.textContent = t.prompt ? ('提示词全文（原站模板 ' + (t.origId || t.id) + '，' + t.prompt.length + ' 字）：\n' + t.prompt) : (t.struct ? ('镜头结构：' + t.struct) : '提示词未同步（原站提示词全文未取到）；提交时只按你的产品素材、商品名和描述生成，不编造原提示词。');
+    var durFollow = $('tdDurFollow');
+    if (durFollow) durFollow.textContent = '跟随模板「' + t.name + '」· ' + t.dur + ' 秒（不可改）';
+    var pc = $('prodCountry'), tc = $('tdCountry');
+    if (pc && tc && !tc.options.length) tc.innerHTML = pc.innerHTML;
+    var pl = $('prodLang'), tl = $('tdLang');
+    if (pl && tl && !tl.options.length) tl.innerHTML = pl.innerHTML;
+    var mediaChips = $('tdProdMediaChips');
+    if (mediaChips) renderTdMedia();
+    var pChip = $('tdPersonImgChip');
+    if (pChip) pChip.innerHTML = '';
+    var sChip = $('tdSceneImgChip');
+    if (sChip) sChip.innerHTML = '';
+    syncModelField('wall');
+    /* v7.4：先 tdApplyAct（操作提示 toast），再 renderTdFee——renderTdFee
+       里 autoFitRes 在分辨率被自动纠正时会 toast（“MiniMax H3 稳定③ 没有
+       720P 这一档，已自动改成 768P”）。之前顺序反了：纠正 toast 刚出来就
+       被做同款提示 toast 盖掉，用户永远看不到纠正。 */
+    var d = $('tplDialog');
+    if (d && !d.open) d.showModal();
+    tdApplyAct(tdAct);
+    renderTdFee();
+    /* 原站行为：点开弹窗，演示视频缓冲好后自己开始播（有声音，音量 100，
+       不静音）。play() 在点模板卡片的手势链里同步调起，通常直接放行；
+       若被浏览器的自动播放策略拒掉（NotAllowedError），不偷偷改静音播
+       （原站不静音），只留 ▶ 播放按钮 + 提示，等用户点一下再播 */
+    if (t.video && vidEl) tdAutoplay(vidEl);
+  }
+  function tdFmtTime(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+  function tdSetTime(cur, dur) {
+    var el = $('tdTimeText');
+    if (el) el.textContent = tdFmtTime(cur) + ' / ' + tdFmtTime(dur);
+  }
+  function tdSetProgress(frac) {
+    var el = $('tdProgressFill');
+    if (el) el.style.width = (Math.max(0, Math.min(1, frac || 0)) * 100).toFixed(1) + '%';
+  }
+  function tdShowBuffer(show) {
+    var el = $('tdBuffer');
+    if (el) el.classList.toggle('hidden', !show);
+  }
+  function tdAutoplay(v) {
+    var p = null;
+    try { p = v.play(); } catch (e) { p = null; }
+    if (p && p.catch) p.catch(function () {
+      tdShowBuffer(false);
+      var ic = $('tdPlayIcon'); if (ic) ic.textContent = '▶';
+      var ci = $('tdCtlPlayIcon'); if (ci) ci.textContent = '▶';
+      toast('演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）');
+    });
+  }
+  function tdTogglePlay() {
+    var t = curTpl();
+    var v = $('tdVideo');
+    if (!t || !t.video || !v || !v.src) { toast('这个模板没有演示视频'); return; }
+    if (tdVideoFailed) { toast('演示视频加载失败，正在显示封面图'); return; }
+    if (v.paused) tdAutoplay(v);
+    else v.pause();
+  }
+  function tdArmHideCtl() {
+    clearTimeout(tdCtlTimer);
+    tdCtlTimer = setTimeout(function () {
+      var v = $('tdVideo'), pl = $('tdPlayer');
+      if (v && !v.paused && pl) pl.classList.add('hide-ctl');
+    }, 3000);
+  }
+  function tdShowCtl() {
+    var pl = $('tdPlayer');
+    if (pl) pl.classList.remove('hide-ctl');
+    tdArmHideCtl();
+  }
+  function tdApplyAct(act) {
+    var map = { same: 'tdProdName', product: 'tdProdName', person: 'tdPersonField', scene: 'tdSceneImg', lines: 'tdDesc', points: 'tdProdName' };
+    var msgs = {
+      same: '做同款：框架、节奏、镜头全按这个模板，填上你的商品名称就能提交',
+      product: '替换产品：改商品名称和产品素材，画面里的产品就换成你的',
+      person: '替换人物：上传人物设定图，出镜人物换成图里的人',
+      scene: '替换场景：上传场景设定图，场景换成图里的环境',
+      lines: '替换对白：改产品描述，口播按你的描述重写',
+      points: '替换卖点：把卖点堆进商品名称，模型才知道卖什么、给谁用',
+    };
+    var id = map[act] || 'tdProdName';
+    var el = $(id);
+    if (el) {
+      el.classList.remove('td-flash');
+      void el.offsetWidth;
+      el.classList.add('td-flash');
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (el.focus) el.focus({ preventScroll: true });
+    }
+    if (msgs[act]) toast(msgs[act]);
+  }
+
+  /* ================= 视频生成页 ================= */
+  function renderGenFee() {
+    var m = getModel(modSel.gen);
+    var d = Math.max(1, parseInt(($('genDur') || {}).value, 10) || 10);
+    var c = Math.max(1, Math.min(50, parseInt(($('genCount') || {}).value, 10) || 1));
+    var warn = '';
+    if (isExternalModel(m)) {
+      var gp = externalPlan(m, d);
+      warn = m.name + ' 自动分段拼接：' + gp.count + ' 段（' + gp.segmentSeconds.join('+') + ' 秒），参考图最多 ' + (m.maxImages || 9) + ' 张。';
+    }
+    else if (m.secondsAllowed && m.secondsAllowed.indexOf(String(d)) === -1) warn = m.name + ' 只支持 ' + m.secondsAllowed.join(' / ') + ' 秒，其他时长提交会被拦下，请改成这三档之一。';
+    else if (d > m.secondsMax) warn = '时长 ' + d + ' 秒超过 ' + m.name + ' 上限 ' + m.secondsMax + ' 秒，请改短或换模型。';
+    else if (d < m.secondsMin) warn = '时长 ' + d + ' 秒低于 ' + m.name + ' 下限 ' + m.secondsMin + ' 秒。';
+    var note = $('genDurNote');
+    if (note) note.textContent = warn || ('当前模型支持 ' + m.secondsMin + '–' + m.secondsMax + ' 秒 · ' + m.resolutions.join(' / '));
+    autoFitRes('gen');
+    var res = effRes('gen');
+    var ratio = activeSegVal('genRatioSeg', 'data-gen-ratio') || '9:16';
+    var est = requestUnitEst('gen', { modelKey: m.key, seconds: d, res: res, ratio: ratio, prompt: estPromptFor('gen') });
+    var resNote = $('genResNote');
+    if (resNote) resNote.textContent = resNoteText('gen');
+    var feeText, totalText;
+    if (est.state === 'ok') {
+      feeText = m.name + ' · ' + res + ' 单条预估 ' + unitFeeText(est) + ' × ' + d + ' 秒 × ' + c + ' 条';
+      totalText = totalFeeText(est, c, 0, false);
+    } else if (est.state === 'pending') {
+      feeText = m.name + ' · ' + res + ' 正在预估…';
+      totalText = '正在预估…';
+    } else {
+      feeText = m.name + ' · ' + res + ' ' + (est.noKey ? '配置 zzai key 后显示预估费用' : '预估接口暂不可用，每秒价：' + m.priceRange);
+      totalText = '—';
+    }
+    var box = $('genFeeBox');
+    if (box) box.innerHTML = feeHtml('gen', { decompose: false, durText: d + ' 秒', count: c, saveTip: true, feeText: feeText, totalLabel: '预计费用：', totalText: totalText });
+    var mn = $('genMatNote');
+    if (mn) mn.innerHTML = '添加素材 (还可上传 <b>' + Math.max(0, Math.min(9, m.maxImages || 9) - genRefs.length) + '</b>图 <b>0</b>视 <b>0</b>音) ' + (modelSupportsFace(m) ? '<span style="color:var(--red);font-weight:700">(支持人脸)</span>' : '<span style="color:var(--red);font-weight:700">(不支持人脸，参考图里不能有人脸)</span>');
+    var fw = $('genFaceWarn');
+    if (fw) fw.classList.toggle('hidden', modelSupportsFace(m));
+    var gsb = $('genSubmitBtn');
+    if (gsb) gsb.disabled = !!submitLocks['genSubmitBtn'] || !(($('genPrompt') || {}).value || '').trim();
+  }
+  function renderGenRefs() {
+    var box = $('genRefChips');
+    if (!box) return;
+    box.innerHTML = genRefs.map(function (r, i) {
+      return '<span class="chip"><img src="' + esc(fileUrl(r.path)) + '" alt="">' + esc(r.name) + ' <b data-genref-del="' + i + '">×</b></span>';
+    }).join('');
+    renderGenFee();
+  }
+  async function submitGen() {
+    var m = getModel(modSel.gen);
+    if (!ensureModelKeys(m, true)) return;
+    var prompt = ($('genPrompt') || {}).value || '';
+    if (!prompt.trim()) { toast('请先写提示词（描述视频主体、动作、场景、镜头和风格）'); return; }
+    var d = Math.max(1, parseInt(($('genDur') || {}).value, 10) || 10);
+    var c = Math.max(1, Math.min(50, parseInt(($('genCount') || {}).value, 10) || 1));
+    if (prompt.length > 4950) { toast('提示词超过 4950 字，请先删减'); return; }
+    if (!isExternalModel(m) && m.secondsAllowed && m.secondsAllowed.indexOf(String(d)) === -1) { toast(m.name + ' 只支持 ' + m.secondsAllowed.join(' / ') + ' 秒'); return; }
+    if (!isExternalModel(m) && d > m.secondsMax) { toast('时长超过 ' + m.name + ' 上限 ' + m.secondsMax + ' 秒'); return; }
+    if (!isExternalModel(m) && d < m.secondsMin) { toast('时长低于 ' + m.name + ' 下限 ' + m.secondsMin + ' 秒'); return; }
+    if (isExternalModel(m) && !genRefs.length) { toast(m.name + ' 至少需要 1 张参考图'); return; }
+    if (isExternalModel(m) && genRefs.length > (m.maxImages || 9)) toast(m.name + ' 参考图最多 ' + m.maxImages + ' 张，超出部分不会带');
+    autoFitRes('gen');
+    var res = effRes('gen');
+    var ratio = activeSegVal('genRatioSeg', 'data-gen-ratio') || '9:16';
+    /* 单条预估 = /estimate 返回的整条金额（模型/时长/分辨率/比例），不是写死的
+       MiniMax 单价 × 时长。正在估时拦下请用户稍等；估失败时记 null、按实际扣费结算。 */
+    if (estUnitPending(m.key, d, res, ratio)) { toast('正在预估费用，请稍等'); return; }
+    var est = estUnitNow(m.key, d, res, ratio);
+    if (!lockBtn('genSubmitBtn')) return;
+    try {
+      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen', name: '视频生成 · ' + d + ' 秒', modelKey: m.key, duration: d, count: c, quality: res.toLowerCase(), ratio: ratio, refImages: genRefs.slice(), kindData: { prompt: prompt }, estCost: est === null ? undefined : est, confirmed: true });
+      if (!r.ok) { toast(r.error || '建任务失败'); return; }
+      toast('已加入队列：' + (r.tasks || []).length + ' 条任务' + (est === null ? '' : '，每条预计 ' + unitFeeText(estUnitEntry(m.key, d, res, ratio))) + '，开始生成后可在右侧任务列表查看进度');
+      enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+      renderModList('gen');
+      var tasksEl = $('genTaskList');
+      if (tasksEl) tasksEl.scrollIntoView({ block: 'nearest' });
+    } finally { unlockBtn('genSubmitBtn'); renderGenFee(); }
+  }
+
+  /* ================= 商品生视频页（自由结构创作，与网页版一致） ================= */
+  function prodRecipeName() { return prodState.recipe >= 0 ? PROD_RECIPES[prodState.recipe].name : ''; }
+  function prodSetLenMode(mode) {
+    prodState.lenMode = mode === 'long' ? 'long' : 'short';
+    document.querySelectorAll('[data-prod-len]').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-prod-len') === prodState.lenMode); });
+    if (prodState.lenMode === 'long') {
+      prodState.dur = 46;
+      modRes.prod = '480P';
+      document.querySelectorAll('#prodRatioSeg button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-prod-ratio') === '9:16'); });
+      var rs = $('prodResSel'); if (rs) rs.value = '480P';
+    } else { prodState.dur = 5; modRes.prod = '720P'; var rs2 = $('prodResSel'); if (rs2) rs2.value = '720P'; }
+    renderProdFee();
+  }
+  function prodClampDur(notify) {
+    var m = getModel(modSel.prod);
+    if (prodState.lenMode === 'long') { prodState.dur = Math.max(46, Math.min(165, Math.round(prodState.dur) || 46)); return ''; }
+    var max = isExternalModel(m) ? 30 : Math.min(30, m.secondsMax || 30);
+    var d = Math.max(5, Math.min(30, Math.round(prodState.dur) || 5));
+    var note = '';
+    if (d > max) { note = '时长已按 ' + m.name + ' 上限自动钳到 ' + max + ' 秒，不会提交超限时长。'; d = max; }
+    if ((m.key === 'minimax' || m.key === 'minimax-std') && [5, 10, 15].indexOf(d) === -1) { var snapped = d >= 15 ? 15 : (d >= 10 ? 10 : 5); note = 'MiniMax H3 只支持 5 / 10 / 15 秒，时长已自动调整为 ' + snapped + ' 秒。'; d = snapped; }
+    if (d !== prodState.dur) { prodState.dur = d; if (notify && note) toast(note); }
+    return note;
+  }
+  function prodRecipeCardsHtml() {
+    return PROD_RECIPES.map(function (r, i) {
+      return '<button type="button" class="prod-recipe-card' + (prodState.recipe === i ? ' selected' : '') + '" data-prod-recipe="' + i + '">'
+        + '<span class="pr-head"><span class="pr-name">' + esc(r.name) + '</span>' + (r.name === '外星人科普带货' ? '<span class="pr-tag">固定人物</span>' : '') + '<span class="pr-count">' + r.structs.length + '段</span></span>'
+        + '<span class="pr-chain">' + esc(r.structs.join(' → ')) + '</span></button>';
+    }).join('');
+  }
+  function renderProdStructs() {
+    var seg = $('prodModeSeg');
+    if (seg) Array.prototype.forEach.call(seg.querySelectorAll('[data-prod-mode]'), function (b) { b.classList.toggle('active', b.getAttribute('data-prod-mode') === prodState.mode); });
+    var free = prodState.mode === 'free';
+    var ra = $('prodRecipeArea'); if (ra) ra.classList.toggle('hidden', free);
+    var fa = $('prodFreeArea'); if (fa) fa.classList.toggle('hidden', !free);
+    var cb = $('prodClearBtn'); if (cb) cb.classList.toggle('hidden', !free);
+    var inline = $('prodRecipeGridInline'); if (inline) inline.innerHTML = prodRecipeCardsHtml();
+    var st = $('prodSelTitle'); if (st) st.textContent = '已选结构 ' + prodState.structs.length + '/' + PROD_MAX_STRUCT;
+    var sc = $('prodSelCount'); if (sc) sc.textContent = '已选 ' + prodState.structs.length + '/' + PROD_MAX_STRUCT;
+    var list = $('prodSelList');
+    if (list) {
+      if (!prodState.structs.length) {
+        list.innerHTML = '<div class="r11-preview-ph" style="padding:14px"><b>还没有选结构</b>' + (free ? '点下方「＋ 自由添加 / 搭配结构」添加，或切到「一键套用配方」套一套。' : '点上方任意配方卡套用一套。') + '</div>';
+      } else if (free) {
+        list.innerHTML = prodState.structs.map(function (s, i) {
+          return '<div class="prod-free-card"><span class="num">' + (i + 1) + '</span><span class="nm">' + esc(s) + '</span>'
+            + '<button class="btn small" type="button" data-prod-move="-1" data-idx="' + i + '"' + (i === 0 ? ' disabled' : '') + '>上移</button>'
+            + '<button class="btn small" type="button" data-prod-move="1" data-idx="' + i + '"' + (i === prodState.structs.length - 1 ? ' disabled' : '') + '>下移</button>'
+            + '<button class="btn small danger" type="button" data-prod-remove="' + i + '">移除</button></div>';
+        }).join('');
+      } else {
+        list.innerHTML = '<div class="prod-sel-chips">' + prodState.structs.map(function (s, i) { return '<span class="prod-sel-chip">' + (i + 1) + '. ' + esc(s) + '</span>'; }).join('') + '</div>';
+      }
+    }
+    var ord = $('prodSelOrder'); if (ord) ord.textContent = '当前顺序：' + (prodState.structs.length ? prodState.structs.join(' → ') : '未选择');
+    renderProdFee();
+  }
+  function prodFreeChanged() { prodState.recipe = -1; renderProdStructs(); }
+  function applyProdRecipe(i) {
+    if (!PROD_RECIPES[i]) return;
+    prodState.recipe = i;
+    prodState.structs = PROD_RECIPES[i].structs.slice();
+    prodState.mode = 'recipe';
+    renderProdStructs();
+    toast('已套用「' + PROD_RECIPES[i].name + '」');
+  }
+  function renderProdDraft() {
+    var counts = {};
+    prodDraft.forEach(function (s) { counts[s] = (counts[s] || 0) + 1; });
+    var grid = $('prodStructGrid');
+    if (grid) grid.innerHTML = PROD_STRUCT60.map(function (s) {
+      var n = counts[s] || 0;
+      return '<button type="button" class="prod-struct-btn" data-prod-addstruct="' + esc(s) + '">' + esc(s) + (n ? '<span class="xn">×' + n + '</span>' : '') + '</button>';
+    }).join('');
+    var t = $('prodDraftTitle'); if (t) t.textContent = '已选结构（' + prodDraft.length + '/' + PROD_MAX_STRUCT + '）';
+    var sl = $('prodStructSelList');
+    if (sl) sl.innerHTML = prodDraft.length ? prodDraft.map(function (s, i) {
+      return '<div class="prod-draft-row"><span class="num">' + (i + 1) + '</span><span class="nm">' + esc(s) + '</span><button type="button" data-prod-draft-del="' + i + '" aria-label="删除 ' + esc(s) + '">×</button></div>';
+    }).join('') : '<div style="font-size:12.5px;color:var(--muted)">还没有选结构，点左侧添加。</div>';
+    var cf = $('prodStructConfirmBtn'); if (cf) cf.textContent = '确认搭配（' + prodDraft.length + '个结构）';
+  }
+  /* 商品图张数分级提示（与网页版一致） */
+  function prodImgNoteText(n) {
+    if (!n) return '';
+    if (n === 1) return '只传了 1 张：模型对产品外观理解不够，建议补到 3–5 张。';
+    if (n <= 5) return '已传 ' + n + ' 张，正好在 3–5 张的最佳范围。';
+    return '已传 ' + n + ' 张：超过 5 张模型容易理解混乱，建议删到 3–5 张。';
+  }
+  function renderProdFee() {
+    var c = Math.max(1, Math.min(50, parseInt(($('prodCount') || {}).value, 10) || 1));
+    var clampNote = prodClampDur(true);
+    var range = $('prodDurRange');
+    var m = getModel(modSel.prod);
+    if (range) { if (prodState.lenMode === 'long') { range.min = '46'; range.max = '165'; } else { range.min = '5'; range.max = String(isExternalModel(m) ? 30 : Math.min(30, m.secondsMax || 30)); } range.step = '1'; range.value = String(prodState.dur); }
+    var pdl = $('prodDurLabel'); if (pdl) pdl.textContent = prodState.lenMode === 'long' ? '时长（秒）46-165s' : '时长（秒）5-30s';
+    var dv = $('prodDurVal'); if (dv) dv.textContent = prodState.dur + ' 秒';
+    var dn = $('prodDurNote'); if (dn) dn.textContent = prodState.lenMode === 'long' ? ('长视频 46–165 秒，当前 ' + prodState.dur + ' 秒') : (clampNote || ('当前模型 ' + m.name + ' 支持 ' + m.secondsMin + '–' + m.secondsMax + ' 秒' + (isExternalModel(m) && m.segmentSeconds ? '（约 ' + m.segmentSeconds + ' 秒/段，目标更长自动分段拼接）' : '') + '；时长不能超过模型上限，超了会自动钳到上限。'));
+    var resNote = $('prodResNote');
+    if (resNote) resNote.textContent = resNoteText('prod');
+    var mn2 = $('prodModelNote');
+    if (mn2) mn2.textContent = (m.supportsFace ? '当前模型支持人脸，可传人物设定图固定出镜人物。' : '当前模型不支持人脸：商品素材和人物设定图里都不能出现人脸，否则生成失败（失败退费）。');
+    var fl = $('prodFaceLabel'); if (fl) fl.textContent = m.supportsFace ? '当前模型支持人脸' : '当前模型不支持人脸';
+    var ic = $('prodImgCount'); if (ic) ic.textContent = String(prodState.imgs.length);
+    var pc = $('prodPersonCount'); if (pc) pc.textContent = prodState.personImg ? '1' : '0';
+    var scc = $('prodSceneCount'); if (scc) scc.textContent = prodState.sceneImg ? '1' : '0';
+    var nc = $('prodNameCount'); if (nc) nc.textContent = (($('prodName') || {}).value || '').length + '/100';
+    var box = $('prodFeeBox');
+    if (!box) return;
+    box.classList.toggle('hidden', !prodState.imgs.length);
+    autoFitRes('prod');
+    var res = effRes('prod');
+    var ratio = activeSegVal('prodRatioSeg', 'data-prod-ratio') || '9:16';
+    var rn = prodRecipeName();
+    var est = prodState.lenMode === 'long' ? longFeeEst('prod', m, prodState.dur, res, ratio) : requestUnitEst('prod', { modelKey: m.key, seconds: prodState.dur, res: res, ratio: ratio, prompt: estPromptFor('prod', { dur: prodState.dur, structText: (rn ? '配方「' + rn + '」' : '自由搭配') + '：' + prodState.structs.join(' → ') }) });
+    var genFee = null, total = null;
+    if (est.state === 'ok') { genFee = Math.round(est.amount * c * 100) / 100; total = genFee; }
+    var feeText = est.state === 'ok' ? totalFeeText(est, c, 0, false)
+      : (est.state === 'pending' ? '正在预估…'
+      : (est.noKey ? '配置对应 key 后显示预估费用' : '预估接口暂不可用，每秒价：' + m.priceRange));
+    var totalText = est.state === 'ok' ? totalFeeText(est, c, 0, false) : (est.state === 'pending' ? '正在预估…' : '—');
+    box.innerHTML = feeHtml('prod', { decompose: true, decomposeFee: 0, durText: prodState.dur + ' 秒', count: c, saveTip: true, feeText: feeText, totalLabel: '预计费用：', totalText: totalText, noteText: '生成费：' + m.name + ' · ' + res + ' 单条预估 ' + (est.state === 'ok' ? unitFeeText(est) : '—') + ' × ' + prodState.dur + ' 秒 × ' + c + ' 条；拆解重写为本机规则拼装、不调 AI，¥0.00；生成失败自动退还生成费，未生成不扣费。' });
+    var pb2 = $('prodSubmitBtn');
+    if (pb2) {
+      if (!prodState.imgs.length) { pb2.disabled = true; pb2.textContent = '请先上传商品素材'; }
+      else if (!prodState.structs.length) { pb2.disabled = true; pb2.textContent = '请先选择视频结构'; }
+      else if (!(($('prodName') || {}).value || '').trim()) { pb2.disabled = true; pb2.textContent = '请先填商品名称'; }
+      else { pb2.disabled = false; pb2.textContent = total === null ? '提交生成' : '提交生成 ' + (rangeOf(est) ? totalText : '约 ¥' + total.toFixed(2)); }
+      if (submitLocks['prodSubmitBtn']) pb2.disabled = true; // 提交在途时费用重渲染不能解锁
+    }
+    var mn = $('prodImgNote');
+    if (mn) mn.textContent = prodImgNoteText(prodState.imgs.length);
+    var ql = $('prodQuotaLabel');
+    if (ql) ql.textContent = prodState.lenMode === 'long' ? ('剩' + Math.max(0, 9 - prodState.imgs.length) + '图0视1音') : ('剩余 ' + Math.max(0, 9 - prodState.imgs.length) + '图/1视/0音');
+    var pln = $('prodLongNote');
+    if (pln) { pln.textContent = prodState.lenMode === 'long' ? longNoteText(m, prodState.dur, est.state === 'ok' ? est.amount : null) : ''; pln.classList.toggle('hidden', prodState.lenMode !== 'long'); }
+  }
+  /* ================= 拆解重写 ================= */
+  /* 原站模板生成的第一步（拆解 10 算力）：先把模板/结构拆出来，再按用户
+     产品重写提示词，然后才生成。咱们之前是模板提示词 + 产品图直接发给
+     模型，提示词太弱（只写“模板：零食大礼包开箱……商品：二锅头”），模型
+     直接照着模板原样出了零食。重写后的提示词必须做到：保留原模板的叙事
+     节奏、营销结构与镜头结构；把原产品全部换成用户产品（写明产品名）；
+     每一镜都出现用户产品、产品清晰可辨认；卖点按用户填的写。
+     R-T2/R-T3/R-T6（2026-12-09，模板精准对照 CKB-TEMPLATE-PRECISE.md）：
+     ①逐拍写：模板 struct 的 4 个节拍（“A → B → C → D”）拆开，逐拍写画面
+       要求，每拍写明出现我的产品、做什么（节拍名就是动作），卖点按节拍
+       轮流分配；节拍名之外的分镜细节不编——模板数据里没有逐镜头的真实
+       描述。N-T1/N-T3（2026-12-09）：本地反推管线已接进来——模板第一
+       次使用时现场拆演示视频（场景检测切镜 + 逐镜视觉描述 + ASR 对白，
+       见 src/templateDecompose.js），拆完按模板 ID 缓存；2026-12-10 按
+       产品重写：拆解的原始 desc/dialogue 是模板原产品内容，绝不能直接
+       进生成提示词——提交前先调 runTplRewrite（一次聊天调用）按用户
+       产品把每镜整个重写（只保留起止时间、节拍名、运镜、节奏），重写后
+       的镜头才进这里（o.shots）；重写失败时 o.shots 为 null，回落到下面
+       R-T2 逐拍写。原始 desc/dialogue 没有任何路径能进提示词。
+     ②删否定句：模型从没见过模板原产品（模板演示视频不发给模型），“不得
+       出现模板「XXX」里的原产品”是对空气下命令，删掉，改成正面描述。
+     ③口播要点：按产品描述/卖点拆 2–3 句放进提示词，让模型按卖点说，不
+       自己编；没填描述时不编口播。
+     只做规则拼装，不调新接口；产品图另随请求发出（refImages）。
+     结构数据全部取现成的（模板的 struct、商品结构的 name/desc、对标视频
+     本身），不凭空编结构；原产品没有单独字段时，用模板名/对标视频指代。 */
+  function buildRewritePrompt(o) {
+    var prod = (o.prodName || '').trim();
+    var sell = (o.desc || '').trim();
+    var hasImg = !!o.hasProdImg;
+    var prodRef = prod || (hasImg ? '随附产品图中的产品' : '');
+    var parts = [];
+    parts.push('按以下要求生成一条' + (o.dur ? o.dur + '秒' : '') + '带货短视频，只输出视频画面，不要加任何文字说明：');
+    if (o.keepText) parts.push(o.keepText);
+    /* 卖点拆句：按中文标点切，口播要点和按节拍分配都用它 */
+    var sellPts = sell ? sell.split(/[，、；。！？\n]+/).map(function (s) { return s.trim(); }).filter(Boolean) : [];
+    var beats = (o.structText || '').split('→').map(function (s) { return s.trim(); }).filter(Boolean);
+    if (o.kind === 'tpl' && beats.length > 1) {
+      /* N-T1/N-T3 真逐镜头拆解 + 2026-12-10 按产品重写：o.shots 是重写后
+         的镜头（原始 desc/dialogue 已按用户产品整个重写过，见提交处
+         runTplRewrite；原始内容没有任何路径能到这里）。有重写数据时用
+         重写后的描述 + 对白逐镜写；没有时走下面 R-T2 逐拍写（两套不打架：
+         有重写用重写，没重写用节拍）。重写只保留起止时间、节拍名、运镜、
+         节奏，场景/人物/服装/旁白已全部换成用户产品。 */
+      var shots = Array.isArray(o.shots) ? o.shots.filter(function (s) { return s && (s.desc || s.dialogue); }) : [];
+      if (shots.length) {
+        if (prodRef) parts.push('按以下 ' + shots.length + ' 个镜头依次拍摄，镜头顺序、动作、节奏不变，每一镜都要出现我的产品——' + prodRef + '，产品清晰可辨认：');
+        else parts.push('按以下 ' + shots.length + ' 个镜头依次拍摄，镜头顺序、动作、节奏不变：');
+        shots.forEach(function (sh, i) {
+          var line = '第' + (i + 1) + '镜' + (sh.beat ? '（' + sh.beat + '）' : '') + '（' + sh.start + '–' + sh.end + '秒）：';
+          if (sh.desc) line += sh.desc;
+          if (sh.dialogue) line += '对白：“' + sh.dialogue + '”';
+          if (sellPts.length) line += '；突出卖点：' + sellPts[i % sellPts.length];
+          line += prodRef ? '；本镜只拍我的产品——' + prodRef + '，产品清晰可辨认。' : '。';
+          parts.push(line);
+        });
+        if (o.tplName) parts.push('这是按模板重拍的视频，模板只提供结构，内容换成我的产品。');
+      } else {
+      /* R-T2：逐拍写，不再只写一句“每个分镜的动作、节奏、镜头顺序不变，
+         只换其中的产品”。卖点按节拍轮流分配（第 1 拍第 1 个卖点……）。 */
+      if (prodRef) parts.push('按以下 ' + beats.length + ' 个镜头依次拍摄，镜头顺序、动作、节奏不变，每一镜都要出现我的产品——' + prodRef + '，产品清晰可辨认：');
+      else parts.push('按以下 ' + beats.length + ' 个镜头依次拍摄，镜头顺序、动作、节奏不变：');
+      beats.forEach(function (b, i) {
+        var line = '第' + (i + 1) + '镜（' + b + '）：' + (prodRef ? '我的产品——' + prodRef + '出镜，' : '产品出镜，') + b + '，产品清晰可辨认';
+        if (sellPts.length) line += '；突出卖点：' + sellPts[i % sellPts.length];
+        parts.push(line + '。');
+      });
+      if (o.tplName) parts.push('这是按模板重拍的视频，模板只提供结构，内容换成我的产品。');
+      }
+    } else {
+      if (o.structText) parts.push('保留原结构与节奏——' + o.structText + '：每个分镜的动作、节奏、镜头顺序不变，只换其中的产品。');
+      if (o.tplName) parts.push('这是按模板重拍的视频，模板只提供结构，内容必须换成我的产品。');
+      if (o.kind === 'prod') {
+        /* R-T3：删“不得出现其他商品”否定句，改正面描述 */
+        if (prodRef) parts.push('画面主角必须是我的产品——' + prodRef + '，全程围绕它展示（多角度、特写、使用场景），画面里只拍我的产品，产品清晰可辨认。');
+      } else if (prodRef) {
+        /* R-T3：删“不得出现模板原产品”否定句，改正面描述 */
+        parts.push('产品替换（必须执行）：每一镜都出现我的产品——' + prodRef + '，产品清晰可辨认；画面里只拍我的产品。');
+      }
+    }
+    if (prod) parts.push('我的产品：' + prod + '。');
+    if (sell) parts.push('卖点/描述：' + sell + (/[。！？；]$/.test(sell) ? '' : '。'));
+    /* R-T6：口播要点——按卖点写 2–3 句，模型按这个说，不自己编 */
+    if (sellPts.length) {
+      var vo = sellPts.slice(0, 3);
+      parts.push('口播要点（视频里的旁白按以下要点说，不要自己编其他卖点）：' + vo.map(function (s, i) { return (i + 1) + '）' + s; }).join('；') + '。');
+    }
+    if (o.country || o.lang) parts.push('目标国家：' + (o.country || '中国') + '，视频语言：' + (o.lang || '普通话') + '。');
+    parts.push('画面真实自然，竖屏 9:16。');
+    return parts.join('');
+  }
+
+  async function submitProd() {
+    var m = getModel(modSel.prod);
+    if (!ensureModelKeys(m, true)) return;
+    var name = ($('prodName') || {}).value || '';
+    if (!prodState.imgs.length) { toast('请先上传商品素材'); return; }
+    if (!name.trim()) { toast('请先填商品名称'); var ne = $('prodName'); if (ne) ne.focus(); return; }
+    if (!prodState.structs.length) { toast('请先选择视频结构：套用一套配方，或自由搭配至少 1 个结构'); return; }
+    if (prodState.personImg && !m.supportsFace) { toast(m.name + ' 不支持人脸：你传了人物设定图，提交必失败。请换支持人脸的模型，或去掉人物设定图'); return; }
+    prodClampDur(true);
+    var info = ($('prodInfo') || {}).value || '';
+    var c = Math.max(1, Math.min(50, parseInt(($('prodCount') || {}).value, 10) || 1));
+    autoFitRes('prod');
+    var res = effRes('prod');
+    var ratio = activeSegVal('prodRatioSeg', 'data-prod-ratio') || '9:16';
+    var prodLongEst = prodState.lenMode === 'long' ? longFeeEst('prod', m, prodState.dur, res, ratio) : null;
+    if (prodLongEst && prodLongEst.state === 'pending') { toast('正在预估长视频分段费用，请稍等'); return; }
+    if (prodState.lenMode !== 'long' && estUnitPending(m.key, prodState.dur, res, ratio)) { toast('正在预估费用，请稍等'); return; }
+    var est = prodLongEst ? prodLongEst.amount : estUnitNow(m.key, prodState.dur, res, ratio);
+    var country = ($('prodCountry') || {}).value || '中国';
+    var lang = ($('prodLang') || {}).value || '普通话';
+    var refs = prodState.imgs.slice();
+    if (prodState.personImg) refs.push(prodState.personImg);
+    if (prodState.sceneImg) refs.push(prodState.sceneImg);
+    if (isExternalModel(m) && refs.length > (m.maxImages || 9)) toast(m.name + ' 参考图最多 ' + m.maxImages + ' 张，超出部分不会带');
+    if (!lockBtn('prodSubmitBtn')) return;
+    var prodBtn = $('prodSubmitBtn'), prodBtnText = prodBtn ? prodBtn.textContent : '';
+    try {
+      if (prodBtn) prodBtn.textContent = '拆解重写中…';
+      await sleep(0);
+      var rn = prodRecipeName();
+      var chain = prodState.structs.join(' → ');
+      var prompt = buildRewritePrompt({ kind: 'prod', dur: prodState.dur, structText: '自由结构创作 · ' + (rn ? '一键套用配方「' + rn + '」' : '自由搭配结构') + '，共 ' + prodState.structs.length + ' 个结构按此顺序分段叙事：' + prodState.structs.map(function (s, i) { return '第' + (i + 1) + '段「' + s + '」'; }).join(' → '), prodName: name, desc: info, country: country, lang: lang, hasProdImg: refs.length > 0 });
+      if (prodBtn) prodBtn.textContent = prodBtnText;
+      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'prod', mode: prodState.lenMode === 'long' ? 'long' : 'short', name: '商品生视频 · ' + (prodState.lenMode === 'long' ? '长视频 ' + prodState.dur + '秒 · ' : '') + (rn || '自由搭配') + ' · ' + name.trim(), modelKey: m.key, duration: prodState.dur, count: c, quality: res.toLowerCase(), ratio: ratio, refImages: refs, kindData: { prompt: prompt, structName: rn || '自由搭配', prodRecipe: rn, prodStructs: chain, lenMode: prodState.lenMode, targetSeconds: prodState.dur, segments: prodState.lenMode === 'long' ? longSegPlan(m, prodState.dur).segmentSeconds : undefined }, estCost: est === null ? undefined : est, confirmed: true });
+      if (!r.ok) { toast(r.error || '建任务失败'); return; }
+      toast('已拆解重写并加入队列：' + (r.tasks || []).length + ' 条任务（' + (rn || '自由搭配') + ' · ' + prodState.dur + ' 秒），开始生成后可在右侧任务列表查看进度');
+      enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+      renderModList('prod');
+    } finally { if (prodBtn) prodBtn.textContent = prodBtnText; unlockBtn('prodSubmitBtn'); }
+  }
+
+  /* ================= 框架复刻页 ================= */
+  function frameRange() { return frameState.lenMode === 'long' ? { min: 5, max: 165, label: '长视频' } : { min: 5, max: 45, label: '短视频' }; }
+  function frameSetLenMode(mode) {
+    frameState.lenMode = mode === 'long' ? 'long' : 'short';
+    document.querySelectorAll('[data-frame-len]').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-frame-len') === frameState.lenMode); });
+    var intro = $('frameIntro');
+    if (intro) intro.textContent = frameState.lenMode === 'long'
+      ? '框架复刻（长视频）支持 5-165 秒对标视频，150MB内；按所选模型单段上限自动分段生成后拼接，延长费人民币明示（见下方费用）。'
+      : '框架复刻（短视频）支持 5-45 秒对标视频，150MB内；超过 30 秒的，按比例压缩到 30 秒生成。更长的对标视频请切到「长视频」（5-165 秒）。';
+    var hint = $('frameRangeHint'); if (hint) hint.textContent = frameState.lenMode === 'long' ? '(长视频限5-165秒，150MB内，支持人脸)' : '(短视频限5-45秒，长视频5-165秒，150MB内，支持人脸)';
+    if (frameState.lenMode === 'long') { modRes.frame = '480P'; var rs = $('frameResSel'); if (rs) rs.value = '480P'; }
+    renderFrameFee();
+  }
+  function frameEffDur() {
+    if (!frameState.duration) return null;
+    var d = frameState.duration;
+    if (frameState.lenMode === 'long') return Math.min(165, Math.max(1, Math.round(d)));
+    return d > 30 ? 30 : Math.round(d * 10) / 10;
+  }
+  function renderFrameFit() {
+    var box = $('frameModelFit');
+    if (!box) return;
+    var eff = frameEffDur();
+    if (eff === null) {
+      box.innerHTML = '<b>模型筛选</b><span class="d">上传对标视频后自动匹配能做这个时长的模型。</span>';
+      return;
+    }
+    box.innerHTML = '<b>模型筛选</b><span class="d">实际生成 ' + eff + ' 秒 · ✓ 能做 / ✕ 做不了（外部复刻线自动分段）</span>'
+      + MODELS.filter(function (m) { return modelSupportsPurpose(m, 'replication') && !m.legacy; }).map(function (m) {
+        var ok = frameState.lenMode === 'long' ? true : modelDurationFits(m, eff);
+        var seg = isExternalModel(m) ? ('约 ' + m.segmentSeconds + ' 秒/段') : (m.secondsMin + '–' + m.secondsMax + ' 秒');
+        return '<button type="button" class="model-chip' + (modSel.frame === m.key ? ' active' : '') + '"' + (ok ? '' : ' disabled') + ' data-frame-model="' + esc(m.key) + '">' + (ok ? '✓ ' : '✕ ') + esc(m.name) + ' · ' + seg + '</button>';
+      }).join('');
+  }
+  /* A-20：读到时长后当前模型做不了时，自动换成能做的模型里真实度最高的
+     （rank 最小）并 toast；只在时长刚读到/手动改时调，不在 render 里调 */
+  function autoFitFrameModel() {
+    var eff = frameEffDur();
+    if (eff === null) return;
+    var cur = getModel(modSel.frame);
+    if (frameState.lenMode === 'long') return;
+    if (modelSupportsPurpose(cur, 'replication') && modelDurationFits(cur, eff)) return;
+    var fit = MODELS.filter(function (m) { return modelSupportsPurpose(m, 'replication') && !m.legacy && modelDurationFits(m, eff); });
+    if (!fit.length) return;
+    fit.sort(function (a, b) { return a.rank - b.rank; });
+    modSel.frame = fit[0].key;
+    syncModelField('frame');
+    toast('当前模型做不了 ' + eff + ' 秒，已自动换成 ' + fit[0].name);
+  }
+  function renderFrameFee() {
+    var eff = frameEffDur();
+    var c = Math.max(1, Math.min(50, parseInt(($('frameCount') || {}).value, 10) || 1));
+    var over = frameState.duration && frameState.duration > 30;
+    var follow = $('frameDurFollow');
+    if (follow) follow.textContent = eff === null ? '跟随对标视频（还没读到时长）' : ('跟随对标视频 ' + (Math.round(frameState.duration * 10) / 10) + ' 秒 → ' + (frameState.lenMode === 'long' ? ('长视频生成 ' + eff + ' 秒（分段拼接）') : ('实际生成 ' + eff + ' 秒' + (over ? '（超过 30 秒，按比例压缩到 30 秒）' : ''))));
+    var note = $('frameDurNote');
+    if (note) note.textContent = eff === null ? ('读到时长后，下方会自动匹配能做这个时长的模型。当前' + frameRange().label + '模式限 ' + frameRange().min + '-' + frameRange().max + ' 秒、150MB。') : (frameState.lenMode === 'long' ? longNoteText(getModel(modSel.frame), eff, null) : ('实际生成 ' + eff + ' 秒 · 外部复刻线自动分段，zzai 线路按单段上限筛选。'));
+    var resNote = $('frameResNote');
+    if (resNote) resNote.textContent = resNoteText('frame');
+    var box = $('frameFeeBox');
+    if (box) {
+      /* 框架拆解重写费约 ¥0.20 一次计入预计费用（缓存命中 ¥0，以账单为准）；
+         还没读到时长时生成费与预计费用的金额位置显示“—”，旁边小字备注写
+         “上传对标视频后自动算出”；一旦读到时长立刻算出具体金额 */
+      if (eff === null) {
+        box.innerHTML = feeHtml('frame', { decompose: true, decomposeFeeText: decomposeFeeText(), durText: '—', count: c, saveTip: true, feeText: '—', totalLabel: '预计费用：', totalText: '—', noteText: '上传对标视频后自动算出生成费与预计费用；预计费用含拆解重写费（一次拆解供全部条数共用，金额见上行，以 zzai 账单为准）。' });
+      } else {
+        var fm = getModel(modSel.frame);
+        autoFitRes('frame');
+        var fres = effRes('frame');
+        var fratio = activeSegVal('frameRatioSeg', 'data-frame-ratio') || '9:16';
+        /* 预估只收整数秒（分数段
