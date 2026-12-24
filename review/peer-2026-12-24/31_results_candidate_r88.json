@@ -1,0 +1,651 @@
+{
+ "root": "/home/hatch/workspace/ai-fuke-client",
+ "node": "v24.22.1",
+ "timeoutSec": 25,
+ "total": 80,
+ "pass": 42,
+ "fail": 38,
+ "results": [
+  {
+   "test": "asr.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 944,
+   "tail": "PASS  extractAudio：本地 ffmpeg 从视频抽出 16k 单声道 wav\n\n共 10 项通过"
+  },
+  {
+   "test": "dryrun-models.test.js",
+   "exitCode": null,
+   "signal": "SIGTERM",
+   "pass": false,
+   "ms": 25012,
+   "tail": "FAIL  注册表 14 个模型（6 zzai + 8 外部主力/旧线），默认 Wan 3.0 —— Expected values to be strictly equal:\n\n16 !== 14"
+  },
+  {
+   "test": "functional-v2.test.js",
+   "exitCode": null,
+   "signal": "SIGTERM",
+   "pass": false,
+   "ms": 25078,
+   "tail": "16 !== 14\n\nFAIL  渲染层 HTML：超级编导费用实价 + 兑换页无假算力 + 语音不可用明示 —— 超级编导初始费用应为编导¥0.01+出片¥1.80=¥1.81（与网页版一致）"
+  },
+  {
+   "test": "merge-bat-version.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 329,
+   "tail": "merge-bat-version: 8 assertions passed, version=7.15.37"
+  },
+  {
+   "test": "scene-split.test.js",
+   "exitCode": null,
+   "signal": "SIGTERM",
+   "pass": false,
+   "ms": 25070,
+   "tail": "PASS  planSceneSegments 没有可用切点返回 null（调用方回落均匀切）\nPASS  planSceneSegments MiniMax 返回 null（只收 5/10/15，不能按镜头切）\nPASS  planSceneSegments 切点取整到秒、段长全是整数且总和 = ceil(时长)"
+  },
+  {
+   "test": "segment-fraction.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 8811,
+   "tail": "PASS  mock 装配：17.0 秒生成件按 pipeline 判定裁切后 = 16.4 秒\n\n全部通过：共 13 项"
+  },
+  {
+   "test": "v710-multiimg.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 299,
+   "tail": "ok - 去掉预扣确认弹窗（沧元复刻+kl4/vidu模板）\n\nv710-multiimg: 16 pass, 0 fail"
+  },
+  {
+   "test": "v712-mainlines.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 283,
+   "tail": "ok - 分辨率/时长校验外部线\n\n12 passed, 0 failed"
+  },
+  {
+   "test": "v713-landing.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 4927,
+   "tail": "ok - 开关后处理静态\nok - 合成视频反推分镜+画质不降档+回贴原声\n8 pass, 1 fail"
+  },
+  {
+   "test": "v7135-fixes.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 260,
+   "tail": "FAIL  费用实价：脚本¥0.01，出片默认 Muse2 30秒=¥1.80 且随模型/时长算 —— Expected values to be strictly equal:\n\n2 !== 3"
+  },
+  {
+   "test": "v7137-fixes.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 197,
+   "tail": "FAIL  文案：时长下拉 4-30 与模型文案一致 —— The expression evaluated to a falsy value:\n\n  assert.ok(web.includes('for(var d=4;d<=30;d++)'))"
+  },
+  {
+   "test": "v7138-webalign.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 129,
+   "tail": "FAIL  线路卡文案与网页版一致无稳定字样 —— The expression evaluated to a falsy value:\n\n  assert.ok(html.includes('不用原站的算力'))"
+  },
+  {
+   "test": "v7139-account-balance.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 170,
+   "tail": "PASS  界面：填令牌引导/上次明示/失效/三家配置框齐全\n\n通过 10 项"
+  },
+  {
+   "test": "v7140-fixes.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 235,
+   "tail": "\n通过 9 项，exit=1\nFAIL  拆解费：模板/框架计入总价与 estCost，商品页本机拼装明示 ¥0 —— 主进程拆解记录应明示费用"
+  },
+  {
+   "test": "v7141-jobstate.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 193,
+   "tail": "\n通过 16 项，exit=0\n[store] tasks.json 损坏，已从 .bak 恢复（任务号/台账不丢）"
+  },
+  {
+   "test": "v7141-netfetch.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 117,
+   "tail": "v7141 netfetch ok"
+  },
+  {
+   "test": "v7142-blurfix.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 107,
+   "tail": "v7142-blurfix 6 pass"
+  },
+  {
+   "test": "v7142-prod.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 125,
+   "tail": "    at node:internal/main/run_main_module:33:47\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v7142-videopreview.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 109,
+   "tail": "v7142 videopreview ok"
+  },
+  {
+   "test": "v7150-four.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 154,
+   "tail": "ok sttn try\nok asr absent null\nv7150-four 10 passed"
+  },
+  {
+   "test": "v7151-blueprint.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 216,
+   "tail": "ok 文字OCR接口:无引擎如实未测\nok 文字OCR接口:注入引擎可查\nv7151-blueprint 23 passed"
+  },
+  {
+   "test": "v7151-judge.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 1106,
+   "tail": "FAIL  一起生成：不带尾帧、无锚点句（误传尾帧也被挡） —— 多段拼接门不合格：时长变化。段文件已保留，未标成功；请检查段文件后重新装配，不重复生成、不重复扣费\nFAIL  尾帧保位：替换图塞满 9 张时尾帧仍进数组（占末位） —— 替换参考图 9 张加上本段首帧和上一段尾帧超过 9 张上限，@图片编号会对不上，已停下未提交、未扣费。请减少商品/角色/场景图后重试\n有失败项，见上"
+  },
+  {
+   "test": "v7151-reserve.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 163,
+   "tail": "    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)\n    at node:internal/main/run_main_module:33:47"
+  },
+  {
+   "test": "v7151-startup.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 116,
+   "tail": "ok main接线\nok store接线\n7 passed"
+  },
+  {
+   "test": "v71510-wall-sound.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 126,
+   "tail": "v71510-wall-sound: 4 assertions passed"
+  },
+  {
+   "test": "v71511-f1-d1.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 115,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71512-three-fixes.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 453,
+   "tail": "v71512-three-fixes 22 项全过"
+  },
+  {
+   "test": "v71513-probe-upscale.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 113,
+   "tail": "  operator: '==',\n  diff: 'simple'\n}"
+  },
+  {
+   "test": "v71513-tile320-gate.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 2207,
+   "tail": "v71513-tile320-gate: 23 assertions passed"
+  },
+  {
+   "test": "v71514-gpu-startup.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 115,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71517-software-render.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 108,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71518-white-screen.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 112,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71519-gpu-fallback.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 110,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v7152-preview-download.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 118,
+   "tail": "    at node:internal/main/run_main_module:33:47\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71520-auto-reconcile.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 121,
+   "tail": "v71520-auto-reconcile: 19 assertions passed"
+  },
+  {
+   "test": "v71520-card-status.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 110,
+   "tail": "v71520-card-status: 13 assertions passed"
+  },
+  {
+   "test": "v71520-icon-menu-401.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 138,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71521-lossless.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 4766,
+   "tail": "  operator: '==',\n  diff: 'simple'\n}"
+  },
+  {
+   "test": "v71522-backend.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 181,
+   "tail": "v71522-backend: 95 assertions passed"
+  },
+  {
+   "test": "v71522-config.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 124,
+   "tail": "v71522-config: 6 pass"
+  },
+  {
+   "test": "v71522-ui.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 160,
+   "tail": "v71522-ui: 128 pass, 2 fail\nFAIL client-html 公告165\nFAIL web 公告165"
+  },
+  {
+   "test": "v71523-round62.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 114,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71525-updater.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 134,
+   "tail": "v71525 updater ok"
+  },
+  {
+   "test": "v71525-whitelist.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 120,
+   "tail": "v71525 whitelist ok"
+  },
+  {
+   "test": "v71526-dual-source.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 117,
+   "tail": "  operator: 'strictEqual',\n  diff: 'simple'\n}"
+  },
+  {
+   "test": "v71526-final.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 113,
+   "tail": "v71526-final ok"
+  },
+  {
+   "test": "v71526-gate-paused.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 119,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71527-gitee-split.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 124,
+   "tail": "  operator: 'strictEqual',\n  diff: 'simple'\n}"
+  },
+  {
+   "test": "v71528-concurrency.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 116,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71529-manxiaobai-media.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 120,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v7153-reconcile-pull.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 155,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v71530-charswap.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 130,
+   "tail": "v71530 charswap ok"
+  },
+  {
+   "test": "v71531-liangzi86318.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 131,
+   "tail": "v71531 liangzi86318 ok"
+  },
+  {
+   "test": "v71532-line-dialog.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 127,
+   "tail": "v71531 liangzi86318 ok"
+  },
+  {
+   "test": "v71533-reverse.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 155,
+   "tail": "v71533 calibration ok\nv71533 reverse ok"
+  },
+  {
+   "test": "v71534-segnote.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 121,
+   "tail": "v71534 segnote ok"
+  },
+  {
+   "test": "v71535-reverse-close.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 140,
+   "tail": "v71535 reverse-close ok"
+  },
+  {
+   "test": "v71536-demo-upload-fee.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 118,
+   "tail": "v71536 ok\nv71536 edit/extend ok"
+  },
+  {
+   "test": "v71537-button-audit.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 120,
+   "tail": "v71537 button-audit ok api=39 channels=56"
+  },
+  {
+   "test": "v71537-consensus-a.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 149,
+   "tail": "v71537-consensus-a PASS\nv71537-consensus-a workbuddy-items PASS"
+  },
+  {
+   "test": "v71537-main-audit.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 133,
+   "tail": "v71537 main-audit ok"
+  },
+  {
+   "test": "v71537-rev-history.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 151,
+   "tail": "v71537 rev-history ok segments=9 secs=15+13+11+11+12+11+11+11+4"
+  },
+  {
+   "test": "v71537-round87.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 3200,
+   "tail": "    at Timeout._onTimeout (/home/hatch/workspace/ai-fuke-client/src/main.js:508:81)\n    at listOnTimeout (node:internal/timers:685:17)\n    at process.processTimers (node:internal/timers:618:7)"
+  },
+  {
+   "test": "v7154-local-final-reconcile.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 362,
+   "tail": "v7154 local-final reconcile ok"
+  },
+  {
+   "test": "v7155-blurfix2.test.js",
+   "exitCode": null,
+   "signal": "SIGTERM",
+   "pass": false,
+   "ms": 25134,
+   "tail": "ok 源片 720x1280 60fps\nok 单段无处理直存原文件哈希一致\nok 单段裁切一次编码保720x1280/60fps/时长2s"
+  },
+  {
+   "test": "v7156-main-audit.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 1417,
+   "tail": "[store] apiKey 解密失败（可能换了机器/用户），暂不可用，请重新填 key（原文保留未丢）\n[store] baseUrl 不是 zzai https 域名，已恢复默认（防 key 发往第三方）\nFAIL  main/preload 接线：窗口守卫、删除防穿越、更新白名单、异步拷贝 —— main 缺 sandbox: true"
+  },
+  {
+   "test": "v7156-media-audit.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 19112,
+   "tail": "    at Object.enhanceVideoAI (/home/hatch/workspace/ai-fuke-client/src/media.js:781:11)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async /home/hatch/workspace/ai-fuke-client/test/v7156-media-audit.test.js:110:3"
+  },
+  {
+   "test": "v7156-pipeline-audit.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 6155,
+   "tail": "PASS  判官报告不串任务/段长，JSON 后带废话可解析\n\n19 passed"
+  },
+  {
+   "test": "v7156-renderer-audit.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 131,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v7157-main-residual.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 151,
+   "tail": "\nv7157-main-residual: 5 项通过（有失败）\nFAIL  4 反推总费用闸门：ASR 按分钟 + 逐镜视觉上限估算，超限不调付费 —— 长视频超限要拦（封顶后total=cap，overCap以原始估算判定）"
+  },
+  {
+   "test": "v7157-orig-pages.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 151,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v7158-prod-overflow.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 115,
+   "tail": "v7158-prod-overflow: 14 assertions passed"
+  },
+  {
+   "test": "v7159-replica-faults.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 117,
+   "tail": "}\n\nNode.js v24.22.1"
+  },
+  {
+   "test": "v75-task57.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 1022,
+   "tail": "PASS  isTransientError：402 余额不足不是瞬时失败（不重试）\nPASS  isTransientError：400/401/403 参数与鉴权不是瞬时失败\n共 10 项通过"
+  },
+  {
+   "test": "v76-tail.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 1874,
+   "tail": "PASS  planSegmentsForVideo 用户原视频 = [5,6,5]、sceneSplit=true、末段实际 ≥2 秒\n\n14 项通过（v76-tail）"
+  },
+  {
+   "test": "v77-parallel.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 14848,
+   "tail": "FAIL  一起生成明确被拒瞬时失败退避重试后成功，成片正常拼接 —— 多段拼接门不合格：时长变化。段文件已保留，未标成功；请检查段文件后重新装配，不重复生成、不重复扣费\nFAIL  一起生成断点续跑：已生成段跳过，只补未完成段 —— 多段拼接门不合格：时长变化。段文件已保留，未标成功；请检查段文件后重新装配，不重复生成、不重复扣费\nFAIL  一起生成并发上限 4 段：6 段同时最多跑 4 段 —— 多段拼接门不合格：时长变化。段文件已保留，未标成功；请检查段文件后重新装配，不重复生成、不重复扣费"
+  },
+  {
+   "test": "v78-cangyuan.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 436,
+   "tail": "ok - vidu 价格 ¥0.95 模型注册\n\nv78-cangyuan: 21 pass, 0 fail"
+  },
+  {
+   "test": "v79-dialog.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 117,
+   "tail": "ok - 模型弹窗确认也在 dlg-foot\n\nv79-dialog: 4 pass, 1 fail"
+  },
+  {
+   "test": "v79-kl4.test.js",
+   "exitCode": 0,
+   "signal": null,
+   "pass": true,
+   "ms": 123,
+   "tail": "ok - 沧元余额=充值-用量/100\n\nv79-kl4: 10 pass, 0 fail"
+  },
+  {
+   "test": "zzai-upload-auth-error.test.js",
+   "exitCode": 1,
+   "signal": null,
+   "pass": false,
+   "ms": 156,
+   "tail": "    at node:internal/main/run_main_module:33:47\n\nNode.js v24.22.1"
+  }
+ ],
+ "sha256": "bf79129ac28ecf679af940cdd7222f2a212ba4f3249c2bf3f97cff952e5dcb3f"
+}
