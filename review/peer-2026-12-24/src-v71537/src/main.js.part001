@@ -1,4 +1,7 @@
-ntSeconds
+.getModel(modelKey);
+  let duration = Number(draft.duration) || 0;
+  const count = Math.min(50, Math.max(1, parseInt(draft.count, 10) || 1));
+  /* v7.15.35 反推逐段绑定：kindData.segmentPrompts 与 segmentSeconds
      必须同长、每段落在模型可提交范围，总时长=各段和（可超单段上限，
      运行时逐段生成拼接）；对不上建任务前拦截明示，绝不让段提示词错位。
      外部线只接 template 用途模型（muse2/kling等走多段plan+assemble），
@@ -230,9 +233,12 @@ ipcMain.handle('create-tasks', async (_e, rawDraft) => {
      直接 IPC 同样拦截，legacy 在建任务/自动开始前拦下。 */
   const revSrcId = draft.revSourceTaskId || (draft.kindData && draft.kindData.revSourceTaskId);
   if (revSrcId || (draft.kindData && draft.kindData.revRegen)) {
-    const src = store.tasks.find((t) => t.id === revSrcId);
-    const v = revguard.validateRevForGeneration(src, models.getModel(draft.modelKey), { exists: (pp) => fs.existsSync(pp) });
-    if (!v.ok) return { ok: false, error: v.error, code: v.code };
+    const req = revguard.validateRevRequest(store.tasks, draft, models.getModel(draft.modelKey),
+      (pp) => fs.existsSync(pp));
+    if (!req.ok) return { ok: false, error: req.error, code: req.code };
+    const src = req.source, v = req.validation;
+    draft.duration = req.duration;
+    draft.refImages = req.refImages; /* 强制快照商品图，不信任 renderer refImages */
     /* 逐段生成时段提示词/段时长以已存快照为准覆盖 renderer 副本，
        防错位串段；用户改过提示词的单段生成不覆盖（legacy 已在上面拦） */
     if (draft.kindData && Array.isArray(draft.kindData.segmentPrompts) && draft.kindData.segmentPrompts.length) {
@@ -1088,13 +1094,4 @@ async function runGenerationTask(task, isCancelled) {
     try {
       if (refPathsDirect.length) {
         report(5, '上传参考图', `正在上传 ${refPathsDirect.length} 张参考图…`);
-        for (const fp of refPathsDirect) {
-          if (isCancelled && isCancelled()) throw new Error('已取消');
-          imageUrls.push(await zzai.uploadFile(base, key, fp));
-        }
-      }
-    } catch (e) {
-      jobState.markNotSubmitted(task, 'direct', e, saveStrict);
-      throw e;
-    }
-    // ② 提交（buildVideoBod
+        for (const 
