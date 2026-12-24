@@ -390,6 +390,11 @@ function publicTask(t) {
   const c = { ...t };
   delete c.files; // 内部路径不直接暴露给渲染进程以外的用途（渲染进程仍需显示文件名，用下面的字段）
   c.sourceName = t.sourceName || '';
+  /* 反推源视频恢复：只暴露经存在性校验的 sourceVideo，旧任务无路径为 null 降级只读 */
+  const kd0 = t.kindData || {};
+  const srcV = kd0.videoPath || (t.files && t.files.video) || null;
+  c.sourceVideo = (srcV && fs.existsSync(srcV)) ? srcV : null;
+  c.sourceVideoMissing = !!srcV && !c.sourceVideo;
   c.voiceSample = t.voiceSample || '';
   c.refNames = t.refNames || {};
   try { c.jobUnknownSlots = jobState.unknownSlots(t); } catch { c.jobUnknownSlots = []; }
@@ -994,9 +999,9 @@ ipcMain.handle('estimate-gen', async (_e, opts) => {
   const o = isPlainObj(opts) ? opts : {};
   /* 定稿A：反推重新生成估价前主进程权威校验，legacy 在估价/网络前拦截 */
   if (o.revSourceTaskId || o.revRegen) {
-    const src = store.tasks.find((t) => t.id === o.revSourceTaskId);
-    const v = revguard.validateRevForGeneration(src, models.getModel(o.modelKey), { exists: (pp) => fs.existsSync(pp) });
-    if (!v.ok) return { ok: false, error: v.error, code: v.code };
+    const blocked = revguard.guardRevIpc(store.tasks, o.revSourceTaskId, models.getModel(o.modelKey),
+      (pp) => fs.existsSync(pp), () => null);
+    if (blocked) return blocked;
   }
   if (o.modelKey && models.isExternalModel(o.modelKey)) {
     const quote = models.quoteExternal(o.modelKey, o.seconds || o.duration || o.targetSeconds || 15);
@@ -1222,7 +1227,4 @@ async function createGenerationTasks(draft) {
   const costErr = costFieldsError(draft);
   if (costErr) return { ok: false, error: costErr };
   const modelKey = models.getModel(draft.modelKey).key;
-  const model = models.getModel(modelKey);
-  let duration = Number(draft.duration) || 0;
-  const count = Math.min(50, Math.max(1, parseInt(draft.count, 10) || 1));
-  /* v7.15.35 反推逐段绑定：kindData.segmentPrompts 与 segme
+  const model = models
