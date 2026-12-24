@@ -1,0 +1,98 @@
+{
+ "init": {
+  "outputDir": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out",
+  "taskCount": 0
+ },
+ "result": [
+  {
+   "label": "enh:fast",
+   "elapsedMs": 1017,
+   "task": {
+    "id": "tmy1mtszdk7hvr8",
+    "kind": "enh",
+    "status": "done",
+    "progress": 100,
+    "stage": "已完成",
+    "stageNote": "本机快速放大（不降档）到 406×720，保存到 C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\enh-test_720P_k7hvr8.mp4",
+    "failReason": "",
+    "outputPath": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\enh-test_720P_k7hvr8.mp4",
+    "finalDuration": 4,
+    "spent": null,
+    "estCost": null,
+    "sourceName": "enh-test.mp4",
+    "assembleInfo": null,
+    "qualityCheck": null,
+    "files": null
+   },
+   "outputFile": {
+    "exists": true,
+    "bytes": 871641
+   }
+  },
+  {
+   "label": "wm:local",
+   "elapsedMs": 16680,
+   "task": {
+    "id": "tmy1mttv26n8ta00",
+    "kind": "wm",
+    "status": "done",
+    "progress": 100,
+    "stage": "已完成",
+    "stageNote": "成片 4.0 秒，已保存到 C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\wm-test_去水印_n8ta00.mp4；本机修复中 100%（不模糊遮盖、不裁切画面）…",
+    "failReason": "",
+    "outputPath": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\wm-test_去水印_n8ta00.mp4",
+    "finalDuration": 4,
+    "spent": 0,
+    "estCost": 0,
+    "sourceName": "wm-test.mp4",
+    "assembleInfo": null,
+    "postProcessed": true,
+    "postProcessState": "postProcessed",
+    "postProcessReason": "manual-post-processed",
+    "qualityCheck": {
+     "ssim": 0.998484,
+     "level": "ok",
+     "note": "画质自检通过 SSIM 0.998"
+    },
+    "files": null
+   },
+   "outputFile": {
+    "exists": true,
+    "bytes": 514585
+   }
+  },
+  {
+   "label": "sub:local",
+   "elapsedMs": 47489,
+   "task": {
+    "id": "tmy1mu6rfh9nwr00",
+    "kind": "sub",
+    "status": "done",
+    "progress": 100,
+    "stage": "已完成",
+    "stageNote": "成片 4.0 秒，已保存到 C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\sub-test_去字幕_9nwr00.mp4；本机修复中 100%（不模糊遮盖、不裁切画面）…",
+    "failReason": "",
+    "outputPath": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\aifuke-audit\\local-out\\sub-test_去字幕_9nwr00.mp4",
+    "finalDuration": 4,
+    "spent": 0,
+    "estCost": 0,
+    "sourceName": "sub-test.mp4",
+    "assembleInfo": null,
+    "postProcessed": true,
+    "postProcessState": "postProcessed",
+    "postProcessReason": "manual-post-processed",
+    "qualityCheck": {
+     "ssim": 0.998352,
+     "level": "ok",
+     "note": "画质自检通过 SSIM 0.998"
+    },
+    "files": null
+   },
+   "outputFile": {
+    "exists": true,
+    "bytes": 528900
+   }
+  }
+ ],
+ "runtimeErrors": []
+}

@@ -1,0 +1,72 @@
+{
+  "project": "AI批量复刻",
+  "version": "7.15.36",
+  "app_asar_sha256": "7FA8B32568ABA5AA5D5B335170A0892951CBB2D931209EA930B73887FF4E3AB5",
+  "status_legend": ["open", "proposed", "accepted", "fixing", "fixed", "verified", "rejected"],
+  "updated_at": "2026-12-24T22:40:00+08:00",
+  "items": [
+    {
+      "id": "FIX-001",
+      "priority": "P0",
+      "status": "proposed",
+      "title": "重启后「视频反推」历史结果不回填，任务卡点击无反应",
+      "symptom": "完成过反推的 tasks.json 重启后，视频反推页的 revPrompt/revStruct/revShots/revLines 全空；我的反推任务卡存在但点击没反应；详情只有元数据；点用反推结果重新生成提示「提示词为空：请先在上方填好反推提示词再重新生成」。",
+      "evidence": ["tasks.json revResult for tmy19z84cr5jdnz exists (prompt 2004 chars)", "isolated-profile replay after startup: revPrompt.value.length===0", "screenshot aifuke-audit/qa-rev-empty-toast.png", "sweep_generic did not cover seeded tasks; earlier seeded QA did"],
+      "root_cause": ["renderer/app.js:2739 fillRevResult", "only caller is renderer/app.js:5028 onTaskChanged (only fires while task is completing in current run)", "renderer/app.js:2551 emits .task-item[data-task] but delegated click list at app.js:3587 lacks [data-task]; no other .task-item listener exists"],
+      "proposed_fix": ["restore latest done revResult after startup state load (only if revPrompt empty)", "clicking a done rev task card calls fillRevResult and sets revState duration", "do not overwrite a non-empty/dirty prompt; confirm or keep draft", "review screenshots via get_screenshot name=rev-empty"],
+      "acceptance": ["restart app in isolated profile with existing tasks.json -> revPrompt.length>0 and lines match stored revResult", "click another done rev task -> content switches", "with edited non-empty prompt, switching does not silently discard it"],
+      "depends_on": [],
+      "owner": null
+    },
+    {
+      "id": "FIX-002",
+      "priority": "P0",
+      "status": "proposed",
+      "title": "旧版 revResult 没有 segments，不兼容新版逐段生成；旧兜底裁剪结果仍错",
+      "symptom": "v7.15.31 时期完成的 revResult 只有 prompt/structure/shots/lines/frames/prodImgs/info；新版逐段 regen 需要 revResult.segments；旧兜底分支以 15s 裁旧 100.4s/23 镜提示词只留 1 镜，仍带粘连 9:161080×1920，并保留 0.0–16.7s 分镜。",
+      "evidence": ["tasks.json tmy19z84cr5jdnz.revResult has no segments key", "renderer/app.js:4192-4194 checks revResult.segments", "main.js:2461-2467 only new buildRevResult writes segments", "renderer/app.js:4256-4270 old fallback branch; reverse.js cropPromptForDuration exists but has no callers", "sim_newpack.cjs simulation: 10 segments with durations [15,2,15,11,12,8,14,14,8,2] from the old 23 shots when using new compilePromptPack"],
+      "root_cause": "New per-segment generation format was introduced after existing tasks had been persisted; no migration/guard for legacy revResult.",
+      "proposed_fix": "See ai-office/briefs/p0-migration-proposal.md (draft, explicitly open for challenge). Candidate A: explicit legacy block + require re-run reverse (safe). Candidate B: deterministic migration by parsing saved revResult.shots into shotData and re-running compilePromptPack, never inventing dialogue; show migrated label and keep original. Candidate C: hybrid: block auto regen by default, offer optional explicit migration preview/accept.",
+      "acceptance": ["loading legacy task: no malformed prompt is sent to any provider", "either generation is blocked with clear toast/or button, or migrated segments cover original shots/timeline with per-segment durations legal for chosen model", "old stored result not destroyed without user consent", "new-format revResult still works unchanged"],
+      "depends_on": ["FIX-001"],
+      "owner": null
+    },
+    {
+      "id": "FIX-003",
+      "priority": "P1",
+      "status": "open",
+      "title": "检查更新在本次环境返回 GitHub/Gitee HTTP 404",
+      "symptom": "点击检查更新后 JS alert: github HTTP 404; gitee HTTP 404（提示还写网络不通或访问慢）",
+      "evidence": ["sweep_generic.json dialogs[0]", "updater.js:51-62 GitHub API repo zhangyuliang1026/ai-fuke-release; Gitee owner handsome-yout repo handsome-man"],
+      "proposed_fix": "核对仓库公开性/Release 是否存在/接口地址是否改名；区分404和网络超时；修好或调整提示。",
+      "acceptance": ["检查更新 returns clear current version or no-update/update available; no 404"],
+      "owner": null
+    },
+    {
+      "id": "FIX-004",
+      "priority": "P2",
+      "status": "open",
+      "title": "assets/thumb-placeholder.jpg 缺失导致任务卡缩略图裂图",
+      "evidence": ["app.js:2524 and :2820 reference it", "cur/src/renderer/assets only has demo/ and wall/", "seeded QA revTaskList img naturalWidth=0"],
+      "proposed_fix": "补回占位图或改用内联 SVG/data URI，img onerror 隐藏后备。",
+      "acceptance": ["tasks with no thumb show a clean placeholder, no broken image"],
+      "owner": null
+    },
+    {
+      "id": "FIX-005",
+      "priority": "quality",
+      "status": "open",
+      "title": "本机去水印/去字幕：高对比合成测试留有肉眼可见修补痕，自动质检仍 ok/SSIM0.998",
+      "note": "软件已声明不保证无痕，属于需改进的效果边界，不是崩溃故障。合成 testsrc2 + drawtext 极端样本，不代表真实视频水平。",
+      "evidence": ["aifuke-audit/local_test_results.json: wm/sub done 4.0s, spent 0, postProcessed true, qualityCheck ok", "screenshots wm-after / sub-after via get_screenshot"],
+      "proposed_fix": "mask 边缘外扩、局部残差质检、真实视频验收；不要只凭全图SSIM把有残留的输出标成ok。",
+      "acceptance": ["real sample before/after human review; local residual metric flags visible leftovers"],
+      "owner": null
+    }
+  ],
+  "excluded_not_bugs": [
+    {"item": "模板生视频 漫小白 Kling HTTP400 Expected a media role and URL", "why": "v7.15.27 old failure; current manxiaobai.buildBody sends role,url only; verified buildBody unit output"},
+    {"item": "三页演示视频无法自动播放的旧担忧", "why": "isolated QA videos readyState=4, paused=false, currentTime advances, loops"}
+  ],
+  "unverified_paid": ["real paid generation/output quality", "real key/account balance", "native file dialogs", "AI super-resolution", "update download"]
+}

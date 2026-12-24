@@ -1,0 +1,204 @@
+[
+ {
+  "label": "home:sdFixHow:open",
+  "r": "OK",
+  "before": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "after": {
+   "open": [
+    "sdFixDialog"
+   ],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "home:sdFix:ok",
+  "r": "OK",
+  "before": {
+   "open": [
+    "sdFixDialog"
+   ],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "after": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "home:sdFixHow:open2",
+  "r": "OK",
+  "before": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "after": {
+   "open": [
+    "sdFixDialog"
+   ],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "home:sdFix:closeX",
+  "r": "OK",
+  "before": {
+   "open": [
+    "sdFixDialog"
+   ],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "after": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "home:sdFixBtn:toggleArea",
+  "r": "OK",
+  "before": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "after": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "home:sdFixBtn:toggleAreaAgain",
+  "r": "OK",
+  "before": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "after": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "prod:struct:open",
+  "r": "OK",
+  "before": {
+   "open": [],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "after": {
+   "open": [
+    "prodStructDialog"
+   ],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "prod:struct:confirm",
+  "r": "OK",
+  "before": {
+   "open": [
+    "prodStructDialog"
+   ],
+   "toast": "已套用「ASMR沉浸开箱」"
+  },
+  "after": {
+   "open": [],
+   "toast": "已搭配 4 个结构"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "prod:struct:open2",
+  "r": "OK",
+  "before": {
+   "open": [],
+   "toast": "已搭配 4 个结构"
+  },
+  "after": {
+   "open": [
+    "prodStructDialog"
+   ],
+   "toast": "已搭配 4 个结构"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "prod:struct:closeX",
+  "r": "OK",
+  "before": {
+   "open": [
+    "prodStructDialog"
+   ],
+   "toast": "已搭配 4 个结构"
+  },
+  "after": {
+   "open": [],
+   "toast": "已搭配 4 个结构"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "prod:recipe:open",
+  "r": "OK",
+  "before": {
+   "open": [],
+   "toast": "已搭配 4 个结构"
+  },
+  "after": {
+   "open": [
+    "prodRecipeDialog"
+   ],
+   "toast": "已搭配 4 个结构"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "prod:recipe:pickFirst",
+  "r": "OK",
+  "before": {
+   "open": [
+    "prodRecipeDialog"
+   ],
+   "toast": "已搭配 4 个结构"
+  },
+  "after": {
+   "open": [],
+   "toast": "已套用「经典痛点带货」"
+  },
+  "errors": [],
+  "bad": false
+ },
+ {
+  "label": "prod:recipe:close",
+  "r": "OK",
+  "before": {
+   "open": [],
+   "toast": "已套用「经典痛点带货」"
+  },
+  "after": {
+   "open": [],
+   "toast": "已套用「经典痛点带货」"
+  },
+  "errors": [],
+  "bad": false
+ }
+]

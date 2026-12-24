@@ -1,0 +1,1565 @@
+{
+ "phase": "done",
+ "results": [
+  {
+   "phase": "init",
+   "label": "init:state",
+   "r": "INFO",
+   "info": {
+    "tasks": 0,
+    "version": null,
+    "keys": {
+     "apiKey": false,
+     "cangyuan": false,
+     "manxiaobai": false
+    }
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:theme1",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "已切深色主题",
+   "ms": 213,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:theme2",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "已切浅色主题",
+   "ms": 199,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:apiPill",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "已切浅色主题",
+   "ms": 307,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:announceClose",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "已切浅色主题",
+   "ms": 239,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:zToken",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "已切浅色主题",
+   "ms": 234,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:cyToken",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "已切浅色主题",
+   "ms": 214,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:myToken",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "已切浅色主题",
+   "ms": 216,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:refreshBal",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 198,
+   "bad": false
+  },
+  {
+   "phase": "init",
+   "label": "top:checkUpdate",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 11041,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "nav:home",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 241,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "inventory:home",
+   "r": "INFO",
+   "info": {
+    "panel": "homePanel",
+    "visibleButtons": 9,
+    "visibleInputs": 7,
+    "brokenVisibleImages": [],
+    "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:#sdModelBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 199,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:#sdFixBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 127,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:#sdVoiceBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 121,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:#sdVoiceClearBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:modelDialog(sd)",
+   "r": true,
+   "options": 8,
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:select:sdDur",
+   "r": "30->5",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:select:sdRatio",
+   "r": "9:16->16:9",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:select:sdCountry",
+   "r": "中国->美国",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:home",
+   "label": "home:select:sdLang",
+   "r": "普通话->英语",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:gen",
+   "label": "nav:gen",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 217,
+   "bad": false
+  },
+  {
+   "phase": "nav:gen",
+   "label": "inventory:gen",
+   "r": "INFO",
+   "info": {
+    "panel": "genPanel",
+    "visibleButtons": 4,
+    "visibleInputs": 4,
+    "brokenVisibleImages": [],
+    "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:gen",
+   "label": "gen:#genModelField",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "平台总余额：zzai总余额 未填令牌 · 沧元总余额 未填令牌 · 漫小白总余额 未填令牌",
+   "ms": 135,
+   "bad": false
+  },
+  {
+   "phase": "nav:gen",
+   "label": "gen:modelDialog(gen)",
+   "r": true,
+   "options": 8,
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:gen",
+   "label": "gen:select:genDur",
+   "r": "10->15",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:gen",
+   "label": "gen:select:genResSel",
+   "r": "720P->720P",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:tpl",
+   "label": "nav:tpl",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 247,
+   "bad": false
+  },
+  {
+   "phase": "nav:tpl",
+   "label": "inventory:tpl",
+   "r": "INFO",
+   "info": {
+    "panel": "tplPanel",
+    "visibleButtons": 60,
+    "visibleInputs": 0,
+    "brokenVisibleImages": [],
+    "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "nav:prod",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 226,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "inventory:prod",
+   "r": "INFO",
+   "info": {
+    "panel": "prodPanel",
+    "visibleButtons": 23,
+    "visibleInputs": 7,
+    "brokenVisibleImages": [],
+    "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:#prodRecipeBrowseBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 134,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:#prodDurMinus",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 126,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:#prodDurPlus",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 120,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:#prodCountMinus",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 123,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:#prodCountPlus",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 109,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:#prodModelField",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:#prodBatchBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 125,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:select:vmKindFilter",
+   "r": "->r11",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:prod",
+   "label": "prod:select:vmStatusFilter",
+   "r": "->waiting",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:r11",
+   "label": "nav:r11",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 235,
+   "bad": false
+  },
+  {
+   "phase": "nav:r11",
+   "label": "inventory:r11",
+   "r": "INFO",
+   "info": {
+    "panel": "r11Panel",
+    "visibleButtons": 28,
+    "visibleInputs": 6,
+    "brokenVisibleImages": [],
+    "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:r11",
+   "label": "r11:#r11LineField",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 150,
+   "bad": false
+  },
+  {
+   "phase": "nav:r11",
+   "label": "r11:#r11PromptResetBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 125,
+   "bad": false
+  },
+  {
+   "phase": "nav:r11",
+   "label": "r11:#r11RefreshTopBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 121,
+   "bad": false
+  },
+  {
+   "phase": "nav:r11",
+   "label": "r11:select:r11RatioSel",
+   "r": "9:16->16:9",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:frame",
+   "label": "nav:frame",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 231,
+   "bad": false
+  },
+  {
+   "phase": "nav:frame",
+   "label": "inventory:frame",
+   "r": "INFO",
+   "info": {
+    "panel": "framePanel",
+    "visibleButtons": 7,
+    "visibleInputs": 8,
+    "brokenVisibleImages": [],
+    "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:frame",
+   "label": "frame:modelDialog(frame)",
+   "r": false,
+   "options": 8,
+   "err": [],
+   "overflow": false,
+   "bad": true
+  },
+  {
+   "phase": "nav:frame",
+   "label": "frame:select:frameCountry",
+   "r": "中国->美国",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:frame",
+   "label": "frame:select:frameLang",
+   "r": "普通话->东北话",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:frame",
+   "label": "frame:select:frameResSel",
+   "r": "720P->768P",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:rev",
+   "label": "nav:rev",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P",
+   "ms": 220,
+   "bad": false
+  },
+  {
+   "phase": "nav:rev",
+   "label": "inventory:rev",
+   "r": "INFO",
+   "info": {
+    "panel": "revPanel",
+    "visibleButtons": 7,
+    "visibleInputs": 5,
+    "brokenVisibleImages": [],
+    "toast": "沧元 Muse Video 2.0 30秒直出主力 没有 768P 这一档，已自动改成 720P"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:rev",
+   "label": "rev:#revCopyBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有可复制的提示词",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "nav:rev",
+   "label": "rev:#revModelField",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有可复制的提示词",
+   "ms": 135,
+   "bad": false
+  },
+  {
+   "phase": "nav:rev",
+   "label": "rev:modelDialog(rev)",
+   "r": true,
+   "options": 8,
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:rev",
+   "label": "rev:select:revCountry",
+   "r": "中国->美国",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:rev",
+   "label": "rev:select:revLang",
+   "r": "普通话->东北话",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:enh",
+   "label": "nav:enh",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有可复制的提示词",
+   "ms": 230,
+   "bad": false
+  },
+  {
+   "phase": "nav:enh",
+   "label": "inventory:enh",
+   "r": "INFO",
+   "info": {
+    "panel": "enhPanel",
+    "visibleButtons": 8,
+    "visibleInputs": 1,
+    "brokenVisibleImages": [],
+    "toast": "还没有可复制的提示词"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:enh",
+   "label": "enh:#enhBatchDlBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 123,
+   "bad": false
+  },
+  {
+   "phase": "nav:swap",
+   "label": "nav:swap",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 243,
+   "bad": false
+  },
+  {
+   "phase": "nav:swap",
+   "label": "inventory:swap",
+   "r": "INFO",
+   "info": {
+    "panel": "swapPanel",
+    "visibleButtons": 2,
+    "visibleInputs": 5,
+    "brokenVisibleImages": [],
+    "toast": "还没有处理完成的视频"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:swap",
+   "label": "swap:select:swapLine",
+   "r": "zzai-charswap->cangyuan-omni",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:swap",
+   "label": "swap:select:swapRatio",
+   "r": "9:16->16:9",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:wm",
+   "label": "nav:wm",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 217,
+   "bad": false
+  },
+  {
+   "phase": "nav:wm",
+   "label": "inventory:wm",
+   "r": "INFO",
+   "info": {
+    "panel": "wmPanel",
+    "visibleButtons": 2,
+    "visibleInputs": 1,
+    "brokenVisibleImages": [],
+    "toast": "还没有处理完成的视频"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:sub",
+   "label": "nav:sub",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 230,
+   "bad": false
+  },
+  {
+   "phase": "nav:sub",
+   "label": "inventory:sub",
+   "r": "INFO",
+   "info": {
+    "panel": "subPanel",
+    "visibleButtons": 2,
+    "visibleInputs": 1,
+    "brokenVisibleImages": [],
+    "toast": "还没有处理完成的视频"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:videos",
+   "label": "nav:videos",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 241,
+   "bad": false
+  },
+  {
+   "phase": "nav:videos",
+   "label": "inventory:videos",
+   "r": "INFO",
+   "info": {
+    "panel": "vmPanel",
+    "visibleButtons": 2,
+    "visibleInputs": 4,
+    "brokenVisibleImages": [],
+    "toast": "还没有处理完成的视频"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:videos",
+   "label": "videos:select:vmKindFilter",
+   "r": "r11->frame",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:videos",
+   "label": "videos:select:vmStatusFilter",
+   "r": "waiting->running",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:pubtpl",
+   "label": "nav:pubtpl",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 233,
+   "bad": false
+  },
+  {
+   "phase": "nav:pubtpl",
+   "label": "inventory:pubtpl",
+   "r": "INFO",
+   "info": {
+    "panel": "pubtplPanel",
+    "visibleButtons": 1,
+    "visibleInputs": 4,
+    "brokenVisibleImages": [],
+    "toast": "还没有处理完成的视频"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:pubtpl",
+   "label": "pubtpl:select:pubCat",
+   "r": "通用->服饰鞋包",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "nav:tplmgr",
+   "label": "nav:tplmgr",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 235,
+   "bad": false
+  },
+  {
+   "phase": "nav:tplmgr",
+   "label": "inventory:tplmgr",
+   "r": "INFO",
+   "info": {
+    "panel": "tplmgrPanel",
+    "visibleButtons": 3,
+    "visibleInputs": 0,
+    "brokenVisibleImages": [],
+    "toast": "还没有处理完成的视频"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:funds",
+   "label": "nav:funds",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 241,
+   "bad": false
+  },
+  {
+   "phase": "nav:funds",
+   "label": "inventory:funds",
+   "r": "INFO",
+   "info": {
+    "panel": "fundsPanel",
+    "visibleButtons": 1,
+    "visibleInputs": 0,
+    "brokenVisibleImages": [],
+    "toast": "还没有处理完成的视频"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "nav:funds",
+   "label": "funds:#fundsAccountBtn",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 139,
+   "bad": false
+  },
+  {
+   "phase": "nav:power",
+   "label": "nav:power",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 242,
+   "bad": false
+  },
+  {
+   "phase": "nav:power",
+   "label": "inventory:power",
+   "r": "INFO",
+   "info": {
+    "panel": "powerPanel",
+    "visibleButtons": 0,
+    "visibleInputs": 0,
+    "brokenVisibleImages": [],
+    "toast": "还没有处理完成的视频"
+   },
+   "err": [],
+   "overflow": false,
+   "bad": false,
+   "broken": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "nav:tpl",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 250,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:不限类目",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:通用",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 140,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:服饰鞋包",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 154,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:美妆个护",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 137,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:食品饮料",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:家居日用",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 140,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:数码家电",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 201,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:母婴玩具",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 192,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:运动户外",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 143,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:汽车用品",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 135,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:珠宝配饰",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 135,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:宠物用品",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 110,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:健康保健",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 135,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:办公文具",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:农产品",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:工业品",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 121,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:虚拟服务",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:本地生活",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:教育培训",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 121,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:其他",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 123,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:cat:reset",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 140,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:mute:0",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:mute:1",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:mute:2",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "还没有处理完成的视频",
+   "ms": 123,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:act:lines",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 307,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:act:product",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 246,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:act:person",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 233,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:act:same",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 249,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:act:scene",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 255,
+   "bad": false
+  },
+  {
+   "phase": "tpl-extra",
+   "label": "tpl:act:points",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 242,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "nav:r11",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 226,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:0",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 109,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:1",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 127,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:2",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 120,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:3",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 108,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:4",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:5",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:6",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:7",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 123,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:8",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 120,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:9",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:10",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 123,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:11",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 109,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:12",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:13",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 121,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:14",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 123,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:15",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:16",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 119,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:17",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 127,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:18",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 141,
+   "bad": false
+  },
+  {
+   "phase": "r11-extra",
+   "label": "r11:grp:19",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 134,
+   "bad": false
+  },
+  {
+   "phase": "prod-extra",
+   "label": "nav:prod",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 218,
+   "bad": false
+  },
+  {
+   "phase": "prod-extra",
+   "label": "prod:grp:0",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "演示视频需点一下 ▶ 才能播放（浏览器拦下了自动播放）",
+   "ms": 126,
+   "bad": false
+  },
+  {
+   "phase": "prod-extra",
+   "label": "prod:grp:1",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "漫小白 Kling 模板主力 没有 480P 这一档，已自动改成 720P",
+   "ms": 133,
+   "bad": false
+  },
+  {
+   "phase": "prod-extra",
+   "label": "prod:grp:2",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "漫小白 Kling 模板主力 没有 480P 这一档，已自动改成 720P",
+   "ms": 123,
+   "bad": false
+  },
+  {
+   "phase": "prod-extra",
+   "label": "prod:grp:3",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "漫小白 Kling 模板主力 没有 480P 这一档，已自动改成 720P",
+   "ms": 124,
+   "bad": false
+  },
+  {
+   "phase": "prod-extra",
+   "label": "prod:grp:4",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "漫小白 Kling 模板主力 没有 480P 这一档，已自动改成 720P",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "prod-extra",
+   "label": "prod:grp:5",
+   "r": "OK",
+   "err": [],
+   "overflow": false,
+   "toast": "漫小白 Kling 模板主力 没有 480P 这一档，已自动改成 720P",
+   "ms": 122,
+   "bad": false
+  },
+  {
+   "phase": "ipc-readonly",
+   "label": "ipc:getState",
+   "r": "{\"settings\":{\"obReady\":false,\"obStep\":1,\"outputDir\":\"C:\\\\Users\\\\Administrator\\\\Videos\\\\AI批量复刻-成片\",\"quality\":\"768p\",\"ratio\":\"9:16\",\"r11GenMode\":\"parallel\",\"maskedKey\":\"\",\"hasKey\":false,\"maskedCangyuanK",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "ipc-readonly",
+   "label": "ipc:checkFfmpeg",
+   "r": "{\"ok\":true,\"ffmpeg\":\"F:\\\\aifuke-71519\\\\resources\\\\ffmpeg-bin\\\\win\\\\ffmpeg.exe\"}",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "ipc-readonly",
+   "label": "ipc:selfCheck",
+   "r": "{\"ok\":false,\"results\":[{\"name\":\"API key 格式正确（sk- 开头）\",\"ok\":false,\"note\":\"key 为空或格式不对，请重新创建并粘贴完整 key\"}]}",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "ipc-readonly",
+   "label": "ipc:getAccountBalances",
+   "r": "{\"ok\":true,\"balances\":{\"zzai\":{\"ok\":false,\"provider\":\"zzai\",\"reason\":\"no-token\",\"error\":\"未填令牌\"},\"cangyuan\":{\"ok\":false,\"provider\":\"cangyuan\",\"reason\":\"no-token\",\"error\":\"未填令牌\"},\"manxiaobai\":{\"ok\":fals",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "ipc-readonly",
+   "label": "ipc:estimateGen",
+   "r": "{\"ok\":false,\"error\":\"还没有配置 API key\"}",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "ipc-readonly",
+   "label": "ipc:quoteExternal",
+   "r": "{\"ok\":false,\"error\":\"读不到时长或线路不对\"}",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  },
+  {
+   "phase": "ipc-readonly",
+   "label": "ipc:getTplDecompose",
+   "r": "{\"ok\":true,\"cached\":null}",
+   "err": [],
+   "overflow": false,
+   "bad": false
+  }
+ ],
+ "dialogs": [
+  {
+   "type": "alert",
+   "message": "查更新失败：查更新失败（GitHub 与 Gitee 国内源都网络不通或访问慢）：github: HTTP 404；gitee: HTTP 404\n可手动下载最新版：https://github.com/zhangyuliang1026/ai-fuke-release/releases/latest"
+  }
+ ],
+ "counts": {
+  "total": 150,
+  "bad": 1,
+  "errors": 0,
+  "overflow": 0,
+  "dialogs": 1
+ }
+}
