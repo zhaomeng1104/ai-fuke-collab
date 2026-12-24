@@ -1,4 +1,27 @@
-ht[ids[i]] = true;
+x.status === 'running'; });
+        var isExternalTask = function (x) { return x.kind === 'swap' || isExternalModel(getModel(x.modelKey)); };
+        var isExt = isExternalTask(t);
+        if (runningTasks.length >= (settings.taskConcurrency || 20)) break; // 满任务并发先排队，有任务完成再 drain 自动启动
+        autoQueue.shift();
+        var n = await startTaskIds([id]);
+        if (!n) {
+          var t2 = null;
+          for (var j = 0; j < tasks.length; j++) if (tasks[j].id === id) { t2 = tasks[j]; break; }
+          if (t2 && t2.status === 'waiting') { autoQueue.unshift(id); break; } // 启动失败，等下次触发再试
+        }
+      }
+    } finally { autoDraining = false; }
+  }
+  var startInFlight = {};
+  var downloadInFlight = {};
+  async function startTaskIds(ids) {
+    var started = 0;
+    for (var i = 0; i < ids.length; i++) {
+      var t = tasks.find(function (x) { return x.id === ids[i]; });
+      /* 成片文件已在本机（状态可能停在 waiting/failed）绝不重提；
+         同 id 启动请求在途时连点开始/重试不重复发 IPC。 */
+      if (!t || t.status === 'running' || t.status === 'done' || (t.outputPath && t.outputExists !== false) || startInFlight[ids[i]]) continue;
+      startInFlight[ids[i]] = true;
       try {
         var r = await window.api.startTask(ids[i]);
         if (!r.ok) { toast(r.error || '开始失败'); break; }
@@ -1072,22 +1095,4 @@ ht[ids[i]] = true;
       try {
         await window.api.deleteTasks(ids);
         ids.forEach(function (id) { delete selected[id]; });
-        tasks = tasks.filter(function (t) { return ids.indexOf(t.id) < 0; }); // 主进程不推送，本地同步去掉
-        toast('已删除 ' + ids.length + ' 条');
-        refreshTaskLists();
-      } catch (e) { toast('删除失败：' + ((e && e.message) || e)); }
-      finally { unlockBtn('r11BatchDelBtn'); }
-    });
-    on('r11BatchDownloadBtn', async function () {
-      var ids = tasks.filter(function (t) { return t.kind === 'r11' && selected[t.id] && t.outputPath && t.outputExists !== false; }).map(function (t) { return t.id; }); // 成片在本机即可下，不看 status
-      if (!ids.length) { toast('请先勾选已完成的任务'); return; }
-      var r = await window.api.downloadTasksBatch(ids); if (r && r.ok) toast('已批量下载 ' + (r.count != null ? r.count : ids.length) + ' 条成片'); else toast((r && r.error) || '批量下载失败');
-    });
-    on('r11LineField', openR11LineDialog);
-    /* live 原站同款：没选线路时 Esc 也关不掉弹窗（不确认看不到表单）；
-       已选过线路时 Esc 等同于点“取消”。✕ 关闭按钮已按原站去掉。
-       注意：Electron 45 的 Chromium 里 <dialog> 的 cancel 事件是不可取消的
-       （cancelable=false），光在 cancel 上 preventDefault 拦不住 Esc，
-       必须在 keydown 上拦（补测 A2 真机 Esc 实测证实）。 */
-    var lineDlg = $('r11LineDialog');
-    if (lineDlg) lineDlg.addEventListener('cancel', function (ev) { if (!r11.line) ev.prevent
+        tasks = tasks.filter(function (t) { return ids.indexOf(t.id) < 0;
