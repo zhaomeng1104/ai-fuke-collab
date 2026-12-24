@@ -1,0 +1,637 @@
+/**
+ * AI 批量复刻 v1.0.0 — 桌面客户端主进程
+ * Electron + 原生 HTML/CSS/JS；无账号、无卡密、无登录，打开即用。
+ * 不调用 vip.huuyu.cn，不复制三聚代码。生成只走用户自己的 zzai.app key，
+ * 在本机直接调所选模型（默认 Wan 3.0；另有 Seedance 2.5 / 2.0 / 2.0 Fast /
+ * MiniMax-H3，见 src/models.js、src/zzai.js、src/pipeline.js）。
+ * API key 只存在本机 userData/settings.json，绝不打印到日志、绝不外发。
+ */
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, safeStorage, session } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const startupGuard = require('./startup-guard');
+const autoReconcile = require('./auto-reconcile');
+
+/* ---------- v7.15.19 软件渲染兜底（必须在 app ready 前、其它模块加载前） ----------
+ * round24 实锤：Electron45/37 在 RX 560 XT 老驱动上 GPU 进程 exit5 反复崩，
+ * 达阈值触发 Chromium 内置 FATAL 杀全进程，应用层监听拦不住。
+ * 本版每次启动默认纯软件渲染：disableHardwareAcceleration + 全套开关
+ * （v7.15.18：移除 disable-software-rasterizer 白屏元凶与
+ * disable-gpu-process-crash-limit 空转元凶，加 disable-gpu-sandbox）。
+ * 开关清单与依据见 startup-guard.js SOFTWARE_RENDER_SWITCHES。
+ * process.env 注入不能给 Chromium 加开关，故用 appendSwitch（ready 前
+ * 官方注入点）。显式 --enable-gpu 可恢复硬件加速。 */
+const userDataDirEarly = (() => { try { return app.getPath('userData'); } catch { return ''; } })();
+function slog(msg) { if (userDataDirEarly) startupGuard.appendStartupLog(userDataDirEarly, msg); console.log('[startup] ' + msg); }
+const softwareRender = startupGuard.shouldUseSoftwareRender(process.argv);
+if (softwareRender) {
+  try {
+    app.disableHardwareAcceleration();
+    for (const [sw, val] of startupGuard.SOFTWARE_RENDER_SWITCHES) {
+      try { if (val === undefined) app.commandLine.appendSwitch(sw); else app.commandLine.appendSwitch(sw, val); } catch {}
+    }
+    slog('v' + require('../package.json').version + ' 纯软件渲染启动 switches=' + startupGuard.SOFTWARE_RENDER_SWITCHES.map((s) => '--' + s.join('=')).join(' '));
+  } catch (e) { slog('纯软件渲染开关注入失败: ' + e.message); }
+} else {
+  slog('显式 --enable-gpu：恢复硬件加速启动（启动期 GPU 崩将自动回落软件渲染）');
+}
+if (startupGuard.hasArg(process.argv, '--gpu-auto-fallback')) {
+  slog('GPU 自动回落：硬件加速启动失败，本进程已切换纯软件渲染');
+}
+slog('argv=' + JSON.stringify(process.argv));
+
+const { Store } = require('./store');
+const zzai = require('./zzai');
+const models = require('./models');
+const media = require('./media');
+const reverse = require('./reverse');
+const revguard = require('./revguard');
+const douyinParse = require('./douyin-parse');
+const { planSegments, planLongSegments, planSegmentsForVideo, resolveMode, splitScriptLong, splitScript, exactCost, segSum, fmtDur } = require('./planner');
+const { Pipeline, adoptLocalFinal, probeVideoWithTimeout } = require('./pipeline');
+const cangyuan = require('./cangyuan');
+const manxiaobai = require('./manxiaobai');
+const tplDecompose = require('./templateDecompose');
+const accountBalance = require('./account-balance');
+const jobState = require('./job-state');
+const updater = require('./updater');
+const localAsr = require('./local-asr');
+const qualityCheck = require('./quality-check');
+
+const APP_VERSION = require('../package.json').version;
+let mainWindow = null;
+let store = null;
+const runningTasks = new Map(); // taskId -> pipeline/claim：多任务并行注册表
+const runningCangyuan = runningTasks; // 旧名别名（同表，兼容既有引用）
+const taskQueue = []; // 超并发上限的排队任务 id（有空位自动启动，不用手动点）
+function taskConcurrencyLimit() { const n = parseInt(store && store.settings.taskConcurrency, 10); return isFinite(n) ? Math.min(30, Math.max(1, n)) : 20; }
+function drainTaskQueue() {
+  while (taskQueue.length && runningTasks.size < taskConcurrencyLimit()) {
+    const id = taskQueue.shift();
+    const t = store.tasks.find((x) => x.id === id);
+    if (!t || t.status === 'running' || t.status === 'done') continue;
+    /* 按 kind 分发：排队反推走 runReverseTask、画质提升走
+       runEnhanceQueue，绝不能都塞给 runTaskById——rev/enh 会误入
+       复刻流水线（反推任务被当复刻提交扣费）。 */
+    if (t.kind === 'rev') {
+      runReverseTask(id).catch((e) => slog('runReverseTask 异常: ' + (e && e.stack || e))).finally(() => drainTaskQueue());
+    } else if (t.kind === 'enh') {
+      runEnhanceQueue().catch((e) => slog('runEnhanceQueue 异常: ' + (e && e.stack || e))).finally(() => drainTaskQueue());
+    } else {
+      runTaskById(id).catch((e) => slog('runTaskById 异常: ' + (e && e.stack || e))).finally(() => drainTaskQueue());
+    }
+  }
+}
+function enqueueTask(id) {
+  if (!taskQueue.includes(id)) taskQueue.push(id);
+  const t = store.tasks.find((x) => x.id === id);
+  if (t && t.status !== 'running' && t.status !== 'done') {
+    t.stage = '排队中'; t.stageNote = '同时生成上限 ' + taskConcurrencyLimit() + ' 条，排队第 ' + (taskQueue.indexOf(id) + 1) + ' 位，有空位自动开始，不用手动点';
+    store.saveTasks(); send('task:changed', publicTask(t));
+  }
+  drainTaskQueue();
+}
+let tray = null; // N-05：系统托盘（关窗口不退出，主进程继续跑）
+let isQuitting = false; // 点托盘“退出”或 Cmd+Q 时才真正退出
+let trayBalloonShown = false;
+let trayState = 'idle'; // idle | running | done
+let trayStatusLine = '空闲';
+
+/* ---------- 启动自愈（修“点了没反应”） ----------
+ * v7.15.18 起软件渲染开关已在文件顶部无条件注入（见上），此处只保留
+ * flag 记录与崩溃降级：GPU 进程理论上不再启动；若仍崩，写 flag、
+ * 不重启不退出，有限重启恢复 FATAL 刹车，崩溃日志限流防空转。 */
+const gpuFlagFile = userDataDirEarly ? path.join(userDataDirEarly, 'disable-gpu.flag') : '';
+const gpuFlagExists = !!(gpuFlagFile && fs.existsSync(gpuFlagFile));
+let gpuCrashCount = 0;
+let gpuSafeModePrompted = false;
+const processStartedAt = Date.now();
+let mainWindowShown = false;
+let gpuFallbackStarted = false;
+process.on('uncaughtException', (e) => { slog('uncaughtException: ' + (e && e.stack || e)); });
+process.on('unhandledRejection', (e) => { slog('unhandledRejection: ' + (e && e.stack || e)); });
+app.on('child-process-gone', (_e, details) => {
+  if (!(details && details.type === 'GPU' && gpuCrashCount >= 3 && (gpuCrashCount + 1) % 100 !== 0)) {
+    slog('child-process-gone: ' + JSON.stringify(details));
+  }
+  // v7.15.14：GPU 崩溃只降级、绝不 relaunch/exit（旧逻辑在必崩驱动上
+  // 形成启动死循环）。写 flag 让下次启动直接软件渲染；本进程继续活，
+  // 窗口/托盘照常，渲染失败由 did-fail-load 有限重试兜底。
+  // v7.15.19（round34）：显式 --enable-gpu 且启动期 GPU 第一次崩，一次性
+  // relaunch 成软件模式。默认启动/已回落/稳定期崩不走这里（见
+  // startup-guard.gpuFallbackDecision），绝不重演 v7.15.14 死循环。
+  if (!gpuFallbackStarted && startupGuard.gpuFallbackDecision(details, process.argv, Date.now() - processStartedAt, mainWindowShown) === 'relaunch-fallback') {
+    gpuFallbackStarted = true;
+    gpuCrashCount++;
+    try { if (gpuFlagFile) fs.writeFileSync(gpuFlagFile, String(Date.now())); } catch {}
+    const fallbackArgs = startupGuard.buildFallbackArgs(process.argv);
+    slog('GPU 启动期崩溃（--enable-gpu）：自动回落软件渲染，relaunch args=' + JSON.stringify(fallbackArgs));
+    try { app.relaunch({ args: fallbackArgs }); } catch (e) { slog('GPU 回落 relaunch 失败: ' + e.message); }
+    // 先释放单实例锁再退出，否则新进程可能因旧锁未释放被判第二实例退出。
+    try { app.releaseSingleInstanceLock(); } catch {}
+    app.exit(0);
+    return;
+  }
+  if (startupGuard.gpuCrashAction(details, process.argv, gpuFlagExists) === 'degrade') {
+    gpuCrashCount++;
+    const logAction = startupGuard.gpuCrashLogAction(gpuCrashCount);
+    if (logAction === 'log') {
+      try { if (gpuFlagFile) fs.writeFileSync(gpuFlagFile, String(Date.now())); } catch {}
+      slog('GPU 进程异常第 ' + gpuCrashCount + ' 次：已写禁用标记，本进程降级继续运行，不重启不退出');
+    } else if (logAction === 'summary') {
+      slog('GPU 进程异常累计 ' + gpuCrashCount + ' 次（日志限流：仅前3次与每100次记录，不再逐次写flag/日志防空转）');
+    }
+    // 中级修复（round22b 代码审）：必崩机器首启无 flag，降级标记本进程
+    // 不生效，窗口可能白屏，用户只能猜着重启。首次降级弹一次明确提示。
+    if (startupGuard.shouldPromptGpuSafeModeRestart(gpuFlagExists, gpuSafeModePrompted)) {
+      gpuSafeModePrompted = true;
+      const showSafeModePrompt = () => {
+        dialog.showMessageBox({
+          type: 'warning',
+          title: 'AI 批量复刻',
+          message: '已切换安全模式，请重启生效',
+          detail: '检测到显卡进程异常，已切换为软件渲染安全模式。本次窗口可能白屏或卡顿，请关闭软件后重新打开，重新打开后即按安全模式正常运行。',
+          buttons: ['知道了', '现在关闭软件'],
+          defaultId: 0,
+          cancelId: 0,
+        }).then((r) => { if (r && r.response === 1) app.quit(); }).catch(() => {});
+      };
+      if (app.isReady()) showSafeModePrompt();
+      else app.once('ready', showSafeModePrompt);
+    }
+  }
+});
+const gotSingleLock = app.requestSingleInstanceLock();
+if (!gotSingleLock) { slog('已有实例在运行，本次启动退出并唤起旧窗口'); app.quit(); }
+app.on('second-instance', () => { slog('收到第二次启动，唤起窗口'); if (app.isReady()) showMainWindow(); });
+
+function send(channel, data) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data);
+}
+
+/* ---------- IPC 入参校验工具（渲染层入参一律不可信） ---------- */
+function isPlainObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+/* 未知 modelKey 拦截：getModel 对未知 key 回落默认 Wan 只适合展示，
+   建任务/改任务/反推先 isKnownModel 把关，写错线路绝不静默按 Wan
+   建任务扣费。没传 modelKey 的老草稿保留默认（渲染层现都显式传）。 */
+function unknownModelError(modelKey) {
+  if (modelKey === undefined || modelKey === null || modelKey === '') return '';
+  return models.isKnownModel(modelKey) ? ''
+    : '模型不对：' + modelKey + ' 不在模型表里，已拦下未建任务、未扣费（不回落 Wan 3.0）';
+}
+/* estCost/maxCost 负数/NaN 拦截：NaN 落盘会污染费用显示与闸门比较
+   （NaN 比较恒 false，超限闸门失效），负数同理。estCost 须有限≥0，
+   maxCost 须有限>0；没传/null/空串 = 未设，不拦。 */
+function costFieldsError(o) {
+  const src = o || {};
+  if (src.estCost !== undefined && src.estCost !== null && src.estCost !== '') {
+    const n = Number(src.estCost);
+    if (!isFinite(n) || n < 0) return '预计费用不对（' + src.estCost + '），已拦下未建任务、未扣费';
+  }
+  if (src.maxCost !== undefined && src.maxCost !== null && src.maxCost !== '') {
+    const n = Number(src.maxCost);
+    if (!isFinite(n) || n <= 0) return '费用上限不对（' + src.maxCost + '，须大于 0），已拦下未建任务、未扣费';
+  }
+  return '';
+}
+
+/* ---------- 付费管线残留修复的纯函数（v7.15.7，专项测试直接抽取真跑） ---------- */
+/* 段文件完成判定：存在且非空才算完成。旧版 fs.existsSync 把下载中断
+   留下的 0 字节段文件当完成，拼接时才爆/出坏片，还不再重下载。 */
+function segFileReady(p) {
+  try { return fs.statSync(p).size > 0; } catch { return false; }
+}
+function roundCent(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+/* 附加费（拆解费/编导费）：渲染层建任务时 estCost 已是总价
+   （模板 = plan.cost + 约¥0.20/条数，编导 = sdPlan.cost + sdDirectorFee()），
+   运行时只算得出生成费 plan.cost。附加费优先取显式字段（编导 usage
+   实算落 kindData.directorFeeEst），没有就用 estCost 与生成费的差额
+   反推；差额 >¥0.50 说明 estCost 是旧口径/旧参数的预估，不当附加费编造。 */
+function extraFeeOf(task, genCost, explicitOnly) {
+  const kd = (task && task.kindData) || {};
+  const decompNotExecuted = kd.decomposeExecuted === false;
+  const explicit = [kd.directorFeeEst, decompNotExecuted ? 0 : kd.decomposeFeeEst, kd.extraFeeEst,
+    task && task.directorFeeEst, decompNotExecuted ? 0 : (task && task.decomposeFeeEst), task && task.extraFeeEst]
+    .map(Number).find((v) => isFinite(v) && v > 0 && v <= 0.5);
+  if (explicit) return roundCent(explicit);
+  if (explicitOnly || decompNotExecuted) return 0; // 未执行拆解不收分解费，也不从差额反推编造
+  const est = Number(task && task.estCost);
+  if (!isFinite(est)) return 0;
+  const diff = roundCent(est - (Number(genCost) || 0));
+  return diff > 0 && diff <= 0.5 ? diff : 0;
+}
+/* 总价 = 生成费 + 附加费（与渲染层 sdPlan.cost + sdDirectorFee() 同口径）。
+   卡片预计费用（estCost）与资金明细实扣（spent）都写这个总价，不再被
+   plan.cost 覆盖少报拆解/编导费。 */
+function totalWithExtraFee(task, genCost, explicitOnly) {
+  const extraFee = extraFeeOf(task, genCost, explicitOnly);
+  return { extraFee, total: roundCent((Number(genCost) || 0) + extraFee) };
+}
+/* 剩余待付生成费：已完成段、已有平台任务号的段都已付/已预扣，
+   附加费（拆解/编导）在建任务前已发生——剩余费用闸门只算还没提交的
+   段，不拿总价重复卡余额/上限。 */
+function remainingGenCost(segmentSeconds, segCost, doneFlags, remoteIds) {
+  let sum = 0;
+  (segmentSeconds || []).forEach((_, i) => {
+    if (!(doneFlags && doneFlags[i]) && !(remoteIds && remoteIds[i])) sum += Number(segCost(i)) || 0;
+  });
+  return roundCent(sum);
+}
+/* 反推付费封顶（v7.15.22 定稿，v7.15.35 文案与公式对齐）：ASR 封顶
+   ¥0.30 + 整视频视觉封顶 ¥0.30，合计封顶 ¥0.60。视觉公式整视频
+   ¥0.02+时长×¥0.007/秒（非逐镜），文案同口径。反推限
+   ≤180秒/≤150MB/≤60镜（media.validateReverseInput），超封顶/用户
+   maxCost 更低时不调付费部分、明示构成。 */
+const REV_PAID_CAP_YUAN = 0.60;
+const REV_ASR_CAP_YUAN = 0.30;
+const REV_VISION_CAP_YUAN = 0.30;
+const REV_VISION_YUAN_PER_SHOT = 0.005;
+function estimateReverseCost(o) {
+  const opts = o || {};
+  const dur = Math.max(0, Number(opts.durationSec) || 0);
+  const shots = Math.max(0, Math.min(60, parseInt(opts.shotCount, 10) || 0));
+  const paid = !!opts.hasKey;
+  const rawAsr = paid && opts.hasAudio && !opts.localAsr
+    ? roundCent((dur / 60) * 0.10) : 0;
+  const rawVision = paid ? roundCent(0.02 + dur * 0.007) : 0; /* v7.15.33 整视频分析：15秒约¥0.13（探针5秒¥0.019外推），非逐镜 */
+  const asr = Math.min(rawAsr, REV_ASR_CAP_YUAN);
+  const vision = Math.min(rawVision, REV_VISION_CAP_YUAN);
+  const total = roundCent(asr + vision);
+  const rawTotal = roundCent(rawAsr + rawVision);
+  const cap = isFinite(Number(opts.maxCost)) && Number(opts.maxCost) > 0
+    ? Number(opts.maxCost) : REV_PAID_CAP_YUAN;
+  return {
+    asr, vision, total, rawAsr, rawVision, rawTotal, cap,
+    asrCap: REV_ASR_CAP_YUAN, visionCap: REV_VISION_CAP_YUAN,
+    /* v7.15.36 误拦修复：封顶后 total 才是闸门口径。100秒本地转写
+       rawVision=¥0.72 被封顶到 ¥0.30、total=¥0.30≤¥0.60 却因 rawTotal
+       >0.60 被拦下（用户截图）。只按封顶后 total 与上限比。 */
+    overCap: total > cap,
+    durationSec: Math.round(dur), shotCount: shots,
+    note: '预计费用封顶约 ¥' + total.toFixed(2) + '（ASR ¥' + asr.toFixed(2)
+      + '，封顶¥0.30：约 ¥0.10/分钟 × ' + (dur / 60).toFixed(1) + ' 分钟'
+      + (opts.localAsr ? '，本地转写免费' : '')
+      + '；整视频视觉 ¥' + vision.toFixed(2) + '，封顶¥0.30：¥0.02 + '
+      + Math.round(dur) + ' 秒 × ¥0.007/秒），闸门上限 ¥' + cap.toFixed(2)
+      + '，以 zzai 账单为准',
+  };
+}
+/* 任务目录只能是 tasksDir 下一层、名字为合法 id：delete/clear 旧版
+   path.join(tasksDir, id) 直接 rmSync，id 含 ../ 能递归删任意目录。 */
+function safeTaskDir(id) {
+  if (!store || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) return null;
+  const base = path.resolve(store.tasksDir);
+  const dir = path.resolve(base, id);
+  return path.dirname(dir) === base ? dir : null;
+}
+function removeTaskDir(id) {
+  const dir = safeTaskDir(id);
+  if (!dir) { slog('拒绝删除非法任务目录 id=' + String(id).slice(0, 40)); return false; }
+  try { fs.rmSync(dir, { recursive: true, force: true }); return true; } catch { return false; }
+}
+function validTplId(tplId) {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(String(tplId === null || tplId === undefined ? '' : tplId));
+}
+/* 外链只放行 zzai 官网 https：渲染层 target=_blank / 导航一律不许把
+   主窗口带到远程页（远程页会拿到 preload 暴露的 window.api）。 */
+function isAllowedExternalUrl(u) {
+  try {
+    const url = new URL(String(u || ''));
+    return url.protocol === 'https:' && (url.hostname === 'zzai.app' || url.hostname.endsWith('.zzai.app') || url.hostname === 'ai.cangyuansuanli.cn' || url.hostname === 'api.manxiaobai.online' || url.hostname === 'ckb.ai5522.com' || url.hostname.endsWith('.ai5522.com'));
+  } catch { return false; }
+}
+/* safeStorage 注入 Store：可用才加密落盘密钥/令牌，不可用如实明文+0600 */
+function makeSecretCipher() {
+  try {
+    if (!safeStorage || !safeStorage.isEncryptionAvailable()) return null;
+    return {
+      encrypt: (plain) => safeStorage.encryptString(String(plain)).toString('base64'),
+      decrypt: (b64) => safeStorage.decryptString(Buffer.from(String(b64), 'base64')),
+    };
+  } catch { return null; }
+}
+
+/* 已删除的任务不再往界面推送，避免跑完又冒出来 */
+function sendTaskChangedIfAlive(t) {
+  if (store && store.tasks.some((x) => x.id === t.id)) send('task:changed', publicTask(t));
+}
+
+/* ---------- N-05 托盘后台 + 任务栏进度 ---------- */
+// 任务栏进度条（Windows）：窗口关到托盘后也能从任务栏看到生成进度；
+// p 为 0–100，null/undefined 清除进度条
+function setTaskbarProgress(p) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(p === null || p === undefined ? -1 : Math.max(0, Math.min(1, p / 100)));
+  } catch { /* 某些平台不支持时不影响生成 */ }
+}
+
+function trayIconPath(isRunning) {
+  return path.join(__dirname, 'assets', isRunning ? 'tray-running.png' : 'tray.png');
+}
+
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+    { label: 'AI 批量复刻 — ' + (trayStatusLine || '空闲'), enabled: false },
+    { type: 'separator' },
+    { label: '打开窗口', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: '退出', click: () => { isQuitting = true; app.quit(); } },
+  ]);
+}
+
+// 托盘状态：running 生成中 / done 已完成 / idle 空闲；图标、悬停提示、菜单首行都跟着变
+function setTrayStatus(state, line) {
+  const changed = state !== trayState;
+  trayState = state;
+  if (line !== undefined) trayStatusLine = line;
+  if (!tray) return;
+  try {
+    tray.setToolTip('AI 批量复刻' + (trayStatusLine ? ' — ' + trayStatusLine : ''));
+    if (changed) {
+      const icon = nativeImage.createFromPath(trayIconPath(state === 'running'));
+      if (!icon.isEmpty()) tray.setImage(icon);
+    }
+    tray.setContextMenu(buildTrayMenu());
+  } catch { /* 托盘在某些平台不可用时不影响生成 */ }
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) { createWindow(); return; }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    let icon = nativeImage.createFromPath(trayIconPath(false));
+    if (icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'app-icon.png'));
+    tray = new Tray(icon);
+    tray.setToolTip('AI 批量复刻 — 空闲');
+    tray.setContextMenu(buildTrayMenu());
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+    console.log('[N-05] 托盘已创建：关窗口后继续在后台生成，点托盘图标可重新打开');
+  } catch (e) {
+    // 没有系统托盘的环境（如无托盘的 Linux 桌面）也不影响生成，只是没有托盘图标
+    console.error('[N-05] 创建托盘失败（不影响生成）:', e.message);
+    tray = null;
+  }
+}
+
+function defaultOutputDir() {
+  try { return path.join(app.getPath('videos'), 'AI批量复刻-成片'); }
+  catch { return path.join(app.getPath('downloads'), 'AI批量复刻-成片'); }
+}
+
+function publicTask(t) {
+  const c = { ...t };
+  delete c.files; // 内部路径不直接暴露给渲染进程以外的用途（渲染进程仍需显示文件名，用下面的字段）
+  c.sourceName = t.sourceName || '';
+  /* 反推源视频恢复：只暴露经存在性校验的 sourceVideo，旧任务无路径为 null 降级只读 */
+  const kd0 = t.kindData || {};
+  const srcV = kd0.videoPath || (t.files && t.files.video) || null;
+  c.sourceVideo = (srcV && fs.existsSync(srcV)) ? srcV : null;
+  c.sourceVideoMissing = !!srcV && !c.sourceVideo;
+  c.voiceSample = t.voiceSample || '';
+  c.refNames = t.refNames || {};
+  try { c.jobUnknownSlots = jobState.unknownSlots(t); } catch { c.jobUnknownSlots = []; }
+  // 成片文件是否真在本机：渲染层据此决定预览/下载按钮，文件丢了不留黑屏假卡
+  // 单次 stat（原 exists+stat 两次同步系统调用，任务多/盘慢时堵主进程）
+  try { c.outputExists = !!(t.outputPath && fs.statSync(t.outputPath).size > 0); }
+  catch { c.outputExists = false; }
+  // 已有平台任务号但本机没成片：界面按钮显示「拉取成片」，明示不重复提交
+  const ledgerRemote = Object.values(t.attemptLedger || {}).some((r) => r && r.remoteTaskId && ['submitting', 'submitted', 'polling', 'downloading', 'succeeded'].includes(r.state));
+  c.hasRemoteTask = !!(ledgerRemote || t.zzaiTaskId
+    || Object.values(t.segmentTaskIds || {}).some(Boolean)
+    || (Array.isArray(t.externalTaskIds) && t.externalTaskIds.some(Boolean)));
+  return c;
+}
+
+function publicSettings() {
+  return {
+    obReady: store.obReady,
+    obStep: store.obStep,
+    outputDir: store.outputDir,
+    quality: store.settings.quality || '768p',
+    ratio: store.settings.ratio || '9:16',
+    // v7.7：1:1 生成方式（serial 逐段 / parallel 一起），渲染层据此恢复开关
+    r11GenMode: store.settings.r11GenMode === 'parallel' ? 'parallel' : 'serial',
+    maskedKey: store.maskedKey(),
+    hasKey: !!store.apiKey,
+    // v7.8：沧元 HappyWan 线 key 状态（只给遮罩与有无，不给完整 key）
+    maskedCangyuanKey: store.maskedCangyuanKey(),
+    hasCangyuanKey: !!store.cangyuanApiKey,
+    providerKeys: {
+      cangyuanVideo: { masked: store.maskedProviderKey('cangyuan', 'video'), has: !!store.getProviderKey('cangyuan', 'video') },
+      cangyuanSmart: { masked: store.maskedProviderKey('cangyuan', 'smart'), has: !!store.getProviderKey('cangyuan', 'smart') },
+      manxiaobaiSeedance: { masked: store.maskedProviderKey('manxiaobai', 'seedance'), has: !!store.getProviderKey('manxiaobai', 'seedance') },
+      manxiaobaiVideo: { masked: store.maskedProviderKey('manxiaobai', 'video'), has: !!store.getProviderKey('manxiaobai', 'video') },
+      liangzi86318: { masked: store.maskedProviderKey('liangzi86318', 'default'), has: !!store.getProviderKey('liangzi86318', 'default') },
+    },
+    cangyuanConcurrency: cangyuan.clampConcurrency(store.settings.cangyuanConcurrency),
+    taskConcurrency: taskConcurrencyLimit(),
+    // v7.13.9 平台总余额账户令牌状态：只给 has/masked/userId，绝不回完整令牌
+    accountAccess: store.publicAccountAccess(),
+    // 密钥落盘方式：safeStorage=系统加密，plaintext=本机无加密能力、明文+0600（如实标）
+    secretStorage: store.secretStorage || 'plaintext',
+    baseUrl: store.settings.baseUrl || zzai.DEFAULT_BASE,
+    userTpls: store.userTpls,
+    // 模型选择（渲染进程据此画模型卡片；人脸一栏写 2026-12-06 真 key 实测结论）
+    models: Object.values(models.MODELS).sort((a, b) => a.rank - b.rank).map((m) => ({
+      key: m.key, name: m.name, modelId: m.modelId, api: m.api, rank: m.rank, rankLabel: m.rankLabel,
+      secondsMin: m.secondsMin, secondsMax: m.secondsMax, secondsOptions: m.secondsOptions,
+      secondsAllowed: m.secondsAllowed || null, // MiniMax 系只收 5/10/15 三档，其他模型为 null
+      fixedSeconds: m.fixedSeconds || null, // v7.9 沧元 kl4 固定 11 秒，界面明示且不按模板时长过滤
+      resolutions: m.resolutions, billing: m.billing, priceRange: m.priceRange, face: m.face,
+      supportsFace: models.supportsFace(m.key),
+      isDefault11: !!m.isDefault11,
+      provider: m.provider || 'zzai', group: m.group || 'zzai', groupLabel: m.groupLabel || 'zzai',
+      purposes: m.purposes || ['replication', 'template', 'generation', 'product'],
+      segmentSeconds: m.segmentSeconds || null, unitPrice: m.unitPrice !== undefined ? m.unitPrice : null,
+      pricePerSecond: m.pricePerSecond !== undefined ? m.pricePerSecond : null,
+      billingType: m.billingType || null, maxImages: m.maxImages !== undefined ? m.maxImages : null,
+      maxVideos: m.maxVideos !== undefined ? m.maxVideos : null, maxAudios: m.maxAudios !== undefined ? m.maxAudios : null,
+      legacy: !!m.legacy, altModelId: m.altModelId || null, altGroup: m.altGroup || null,
+    })),
+    defaultModelKey: models.DEFAULT_MODEL_KEY,
+  };
+}
+
+function createWindow() {
+  Menu.setApplicationMenu(null); // v7.15.20: 隐藏Electron默认英文菜单栏(Alt不弹英文菜单)
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 1080,
+    minHeight: 640,
+    title: 'AI 批量复刻',
+    show: false,
+    backgroundColor: '#f4f5f3',
+    icon: path.join(__dirname, 'assets', 'app-icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      // preload 只用 contextBridge/ipcRenderer，沙箱可开；webSecurity 明示打开
+      //（成片预览走 file:// 本地文件，同源策略下本机页面可加载）
+      sandbox: !softwareRender, // v7.15.18: 软件模式关 renderer 沙盒（Job/LPAC 下 renderer exit5 白屏）；contextIsolation 仍开、只载本机页
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+  /* 导航守卫：主窗口只许停在本机 renderer 页。拖拽链接/脚本跳转到远程
+     页会让远程页拿到 preload 的 window.api（删任务/下更新包全开），
+     一律拦下；zzai 官网链接改走系统浏览器打开。 */
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    let ok = false;
+    try {
+      const u = new URL(url);
+      ok = u.protocol === 'file:' && decodeURIComponent(u.pathname).replace(/\//g, path.sep).endsWith(path.sep + path.join('renderer', 'index.html'));
+    } catch { ok = false; }
+    if (!ok) {
+      e.preventDefault();
+      slog('拦截主窗口导航到非本机页面: ' + String(url).slice(0, 120));
+      if (isAllowedExternalUrl(url)) shell.openExternal(url).catch(() => {});
+    }
+  });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) shell.openExternal(url).catch(() => {});
+    else slog('拦截新窗口打开: ' + String(url).slice(0, 120));
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-attach-webview', (e) => { e.preventDefault(); });
+  mainWindow.once('ready-to-show', () => { mainWindowShown = true; mainWindow.show(); mainWindow.focus(); slog('窗口已显示'); });
+  // ready-to-show 万一不触发，3 秒后强制显示，绝不留“进程在、窗口不见”
+  setTimeout(() => { if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) { mainWindowShown = true; mainWindow.show(); mainWindow.focus(); slog('窗口超时强制显示'); } }, 3000);
+  let loadFailRetries = 0;
+  mainWindow.webContents.on('did-finish-load', () => { loadFailRetries = 0; });
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc) => {
+    slog('页面加载失败 ' + code + ' ' + desc);
+    // GPU 崩溃可让首帧 loadFile ERR_FAILED；有限延迟重试，不无限刷。
+    if (code !== -3 && loadFailRetries < 3 && mainWindow && !mainWindow.isDestroyed()) {
+      loadFailRetries++;
+      const wait = 1200 * loadFailRetries;
+      slog('页面加载失败后第 ' + loadFailRetries + ' 次重试，' + wait + 'ms 后重载');
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html')).catch((e) => slog('loadFile 重试失败: ' + e.message));
+        }
+      }, wait);
+    }
+  });
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    slog('渲染进程异常: ' + JSON.stringify(details));
+    if (details.reason !== 'clean-exit' && loadFailRetries < 3 && mainWindow && !mainWindow.isDestroyed()) {
+      loadFailRetries++;
+      setTimeout(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload(); }, 1200 * loadFailRetries);
+    }
+  });
+  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html')).catch((e) => slog('loadFile 失败: ' + e.message));
+  // N-05：点窗口 × 不退出，只藏到托盘继续跑；真正退出走托盘右键“退出”或 Cmd+Q
+  mainWindow.on('close', (e) => {
+    // 托盘没建起来时不许藏窗口：否则进程还在、窗口找不回，就是“点了没反应”
+    if (!isQuitting && tray) {
+      e.preventDefault();
+      mainWindow.hide();
+      if (tray && !trayBalloonShown) {
+        trayBalloonShown = true;
+        try { tray.displayBalloon({ title: 'AI 批量复刻已最小化到托盘', content: '关闭窗口后仍在后台继续生成，点托盘图标可重新打开；只有电脑关机/断电才会停。' }); } catch { /* 某些平台不支持气泡提示 */ }
+      }
+    }
+  });
+  mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+app.whenReady().then(() => {
+  slog('app ready, version=' + app.getVersion() + ', userData=' + app.getPath('userData'));
+  // 权限最小化：本机界面只需要剪贴板写入（复制提示词），摄像头/麦克风/
+  // 定位/通知一律拒绝，不给渲染层多余能力面。
+  try {
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
+      cb(permission === 'clipboard-sanitized-write');
+    });
+    session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'clipboard-sanitized-write');
+  } catch (e) { slog('权限处理器设置失败: ' + e.message); }
+  try {
+  store = new Store(app.getPath('userData'), defaultOutputDir(), { secretCipher: makeSecretCipher() });
+  /* v7.15.37 定稿A：旧版反推结果只读/只拦截，启动不迁移、不写盘，
+     原 revResult 永不改写；生成拦截走 revguard 主进程权威校验。 */
+  slog('密钥落盘方式: ' + store.secretStorage);
+  fs.mkdirSync(store.tasksDir, { recursive: true });
+  // 成片文件夹：不存在就创建，不可写就回落到默认文件夹，启动时绝不崩溃
+  try { store.ensureOutputDir(); } catch (e) { console.error('[output-dir] ensure failed:', e.message); }
+  createWindow();
+  createTray(); // N-05：托盘常驻，关窗口不退出
+  // v7.15.19 回落告知：只弹一次，不做永久封禁（手动 --enable-gpu 可再试）
+  if (startupGuard.hasArg(process.argv, '--gpu-auto-fallback')) {
+    dialog.showMessageBox({
+      type: 'warning', title: 'AI 批量复刻',
+      message: '硬件加速启动失败，已自动切换软件渲染',
+      detail: '检测到显卡进程在启动时异常，软件已自动重启并切换为软件渲染，功能不受影响。',
+      buttons: ['知道了'], defaultId: 0, cancelId: 0,
+    }).catch(() => {});
+  }
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  // N-05：窗口加载完再恢复未完成任务（渲染进程要收到 task:changed 才能刷新列表）
+  mainWindow.webContents.once('did-finish-load', () => { setTimeout(() => { resumeUnfinishedTasks().catch((e) => slog('恢复任务失败: ' + e.message)); }, 800); });
+  } catch (e) {
+    slog('启动失败: ' + (e && e.stack || e));
+    try { dialog.showErrorBox('AI 批量复刻启动失败', '启动时出错：' + e.message + '\n日志在：' + path.join(app.getPath('userData'), 'startup.log') + '\n把这个日志发给开发者定位。'); } catch {}
+    // 兜底：换恢复目录重建 store 再开窗，避免点了完全没反应（原设置/密钥文件不动）
+    try {
+      if (!store) store = new Store(path.join(app.getPath('userData'), 'recovery'), defaultOutputDir(), { secretCipher: makeSecretCipher() });
+      if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+      createTray();
+    } catch (e2) { slog('兜底启动也失败: ' + e2.message); }
+  }
+});
+
+// N-05：关窗口不再退出（托盘常驻，主进程继续生成）；真正退出只走托盘右键“退出”或 Cmd+Q
+app.on('window-all-closed', () => { /* 不再 app.quit() */ });
+app.on('before-quit', () => { isQuitting = true; });
+
+// ---------- 状态 ----------
+ipcMain.handle('get-state', () => ({
+  settings: publicSettings(),
+  tasks: store.tasks.map(publicTask),
+  ffmpegOk: undefined, // 渲染进程按需查询
+}));
+
+ipcMain.handle('check-ffmpeg', async () => ({ ok: await media.ffmpegExists(), ffmpeg: media.resolveFfmpeg() }));
+/* 更新资产白名单：download-update 只认主进程最近一次 check-update 查到
+   的清单资产（名字+地址+校验值全对上且确有新版）。渲染层传任意
+   {name,url} 旧版照单全收下载到 updates 并打开文件夹，等于任意文件
+   下载器；降级包（旧版本资产）同样不在白名单内。 */
+let lastUpdateCheck = null; // { at, result }
+ipcMain.handle('check-update', async () => {
+  const result = await updater.checkUpdate(app.getVersion());
+  if (result && result.ok) lastUpdateCheck = { at: Date.now(), result };
+  return result;
+});
+ipcMain.handle('download-update', async (_e, asset) => {
+  try {
+    const fresh = lastUpdateCheck && (Date.now() - lastUpdateCheck.at < 30 * 60 * 1000);
+    const checked = fresh ? lastUpdateCheck.result : null;
+    if (!checked || !checked.hasUpdate) return { ok: false, error: '请先点「检查更新」，确认有新版后再下载' };
+    const match = (checked.assets || []).find((a) => asset && a.name === asset.name && a.url === asset.url);
+    if (!match) return { ok: false, error: '这个更新包不在刚查到的新版清单里，已拒绝下载，请重新检查更新' };
+    const dest = await updater.downloadAsset(match, path.join(app.getPath('userData'), 'updates'));
+    /* v7.15.25：校验通过直接打开安装程序覆盖安装（安装脚本先关旧进程；
+       配置密钥在 userData，覆盖安装不动）。打开失败回落打开文件夹手动装。 */
+    const openErr = await shell.openPath(dest);
+    if (openErr) shell.showItemInFolder(dest);
+    return { ok: true, path: dest, launched: !openErr, note: '更新包已下载并通过 SHA256 校验，安装程序已打开，覆盖安装即可，配置密钥保留' }; }
+  catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
+
+// ---------- 引导 / key ----------
+ipcMain.handle('save-key', (_e, key) => {
+  const k = String(key || '').trim();
+  if (!k.startsWith('sk-') || k.length < 12) return { ok: false, error: 'key 不对：要粘贴 sk- 开头的完整 key' };
+  store.apiKey = k;
+  return { ok: true, maskedKey: store.maskedKey() };
+});
+ipcMain.handle('clear-key', () => { store.apiKey = ''; store.obReady = false; store.obStep = 1; return { o
