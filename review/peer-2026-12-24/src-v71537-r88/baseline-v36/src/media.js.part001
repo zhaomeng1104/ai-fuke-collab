@@ -1,0 +1,277 @@
+法（源时长 ' + sourceDurationSec + '、目标时长 ' + targetDurationSec + '）');
+  }
+  const factor = srcDur / tgtDur;
+  if (Math.abs(factor - 1) < 0.01) return cutClip(videoPath, outPath, startSec, targetDurationSec);
+  const info = await probeVideo(videoPath);
+  // -t 必须给目标时长：给源时长时减速（factor<1）输出会被截回源时长
+  //（实测 2s→4s 只出 2s）。输入侧用 -t 源时长在 -i 前限定读取范围。
+  const args = ['-v', 'error', '-y', '-ss', Number(startSec).toFixed(3),
+    '-t', srcDur.toFixed(3), '-i', videoPath,
+    '-vf', 'setpts=PTS/' + factor.toFixed(4)];
+  if (info.hasAudio) {
+    let rest = factor; const parts = [];
+    while (rest > 2) { parts.push('atempo=2'); rest /= 2; }
+    while (rest < 0.5) { parts.push('atempo=0.5'); rest /= 0.5; }
+    parts.push('atempo=' + rest.toFixed(4));
+    args.push('-af', parts.join(','));
+  }
+  args.push('-map', '0:v:0');
+  if (info.hasAudio) args.push('-map', '0:a:0');
+  args.push('-t', tgtDur.toFixed(3),
+    '-c:v', 'libx264', '-crf', '14', '-preset', 'fast', '-pix_fmt', 'yuv420p');
+  if (info.hasAudio) args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000');
+  else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  return outPath;
+}
+
+/* ===== 去字幕 / 去水印：检测文字区域后逐帧邻域修复（不是模糊遮盖、不是裁切） =====
+ * Electron 主进程用 nativeImage 解码/编码帧图；纯 Node 测试环境没有 nativeImage 时
+ * 回落 ffmpeg delogo（同样是邻域插值修复）。复杂纹理/手指边缘可能有轻微涂抹。 */
+function _dilateMask(mask, w, h, radius, x0, y0, x1, y1) {
+  let cur = mask;
+  for (let r = 0; r < radius; r++) {
+    const next = new Uint8Array(cur);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = y * w + x;
+        if (cur[i]) continue;
+        if ((x > x0 && cur[i - 1]) || (x + 1 < x1 && cur[i + 1]) || (y > y0 && cur[i - w]) || (y + 1 < y1 && cur[i + w])) next[i] = 1;
+      }
+    }
+    cur = next;
+  }
+  return cur;
+}
+function buildSubtitleMask(bitmap, w, h) {
+  const mask = new Uint8Array(w * h);
+  const white = new Uint8Array(w * h);
+  const x0 = Math.floor(w * 0.03), x1 = Math.ceil(w * 0.97);
+  const y0 = Math.floor(h * 0.62), y1 = Math.ceil(h * 0.99); // v7.15.21 字幕搜索带收窄到底部，防误判主体纹理
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = y * w + x, o = i * 4;
+    const b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx > 185 && mx - mn < 48) white[i] = 1;
+  }
+  const radius = Math.max(2, Math.round(w / 360));
+  const whiteNear = _dilateMask(white, w, h, radius * 2, x0, y0, x1, y1);
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = y * w + x, o = i * 4;
+    const b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const darkOutline = mx < 82;
+    const flowerText = y > h * 0.78 && x > w * 0.08 && x < w * 0.92 && mx > 175 && mx - mn > 110; // v7.15.21 源头收窄：花字只搜底部字幕带，防误判鞋面花纹
+    if (white[i] || (whiteNear[i] && (darkOutline || flowerText))) mask[i] = 1;
+  }
+  return _dilateMask(mask, w, h, radius, x0, y0, x1, y1);
+}
+function buildWatermarkMask(bitmap, w, h) {
+  const mask = new Uint8Array(w * h);
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    gray[i] = bitmap[o + 2] * 0.299 + bitmap[o + 1] * 0.587 + bitmap[o] * 0.114;
+  }
+  const regions = [
+    [Math.floor(w * 0.68), Math.floor(h * 0.005), Math.ceil(w * 0.995), Math.ceil(h * 0.18)],
+    [Math.floor(w * 0.005), Math.floor(h * 0.005), Math.ceil(w * 0.32), Math.ceil(h * 0.18)],
+    [Math.floor(w * 0.68), Math.floor(h * 0.82), Math.ceil(w * 0.995), Math.ceil(h * 0.995)],
+    [Math.floor(w * 0.005), Math.floor(h * 0.82), Math.ceil(w * 0.32), Math.ceil(h * 0.995)],
+  ];
+  const radius = Math.max(2, Math.round(w / 360));
+  for (const [x0, y0, x1, y1] of regions) {
+    const seed = new Uint8Array(w * h);
+    let seeds = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = y * w + x, o = i * 4;
+      const b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      const edge = Math.max(
+        x + 1 < x1 ? Math.abs(gray[i] - gray[i + 1]) : 0,
+        y + 1 < y1 ? Math.abs(gray[i] - gray[i + w]) : 0,
+      );
+      const logoLike = (mx > 190 && mx - mn < 55) || (mx > 175 && mx - mn > 100);
+      if (edge > 42 && (logoLike || mx < 70)) { seed[i] = 1; seeds++; }
+    }
+    const area = Math.max(1, (x1 - x0) * (y1 - y0));
+    if (!seeds || seeds / area > 0.45) continue; // 纹理太复杂时不乱修整块画面
+    const dilated = _dilateMask(seed, w, h, radius, x0, y0, x1, y1);
+    for (let i = 0; i < mask.length; i++) if (dilated[i]) mask[i] = 1;
+  }
+  return mask;
+}
+function inpaintBitmap(bitmap, w, h, mask) {
+  const out = Buffer.from(bitmap);
+  const filled = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+  let head = 0, tail = 0;
+  for (let i = 0; i < w * h; i++) if (!mask[i]) filled[i] = 1;
+  const enqueue = (i) => { if (mask[i] && !filled[i]) { filled[i] = 2; queue[tail++] = i; } };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (!mask[i]) continue;
+    if ((x > 0 && filled[i - 1] === 1) || (x + 1 < w && filled[i + 1] === 1)
+      || (y > 0 && filled[i - w] === 1) || (y + 1 < h && filled[i + w] === 1)) enqueue(i);
+  }
+  while (head < tail) {
+    const i = queue[head++], x = i % w, y = Math.floor(i / w), o = i * 4;
+    let sb = 0, sg = 0, sr = 0, n = 0;
+    const visit = (j) => {
+      if (filled[j] !== 1) return;
+      const oo = j * 4; sb += out[oo]; sg += out[oo + 1]; sr += out[oo + 2]; n++;
+    };
+    if (x > 0) visit(i - 1);
+    if (x + 1 < w) visit(i + 1);
+    if (y > 0) visit(i - w);
+    if (y + 1 < h) visit(i + w);
+    if (n) { out[o] = Math.round(sb / n); out[o + 1] = Math.round(sg / n); out[o + 2] = Math.round(sr / n); out[o + 3] = 255; }
+    filled[i] = 1;
+    if (x > 0) enqueue(i - 1);
+    if (x + 1 < w) enqueue(i + 1);
+    if (y > 0) enqueue(i - w);
+    if (y + 1 < h) enqueue(i + w);
+  }
+  return out;
+}
+function _nativeImage() {
+  try {
+    const electron = require('electron');
+    return electron && electron.nativeImage ? electron.nativeImage : null;
+  } catch { return null; }
+}
+/** 抽样检测文字 mask（2fps PNG + nativeImage）：决定要不要处理。
+ * 返回 true/false；无 nativeImage 或检测失败返回 null（未知）。
+ * 没检测到 = 绝不重编码（此前 STTN 路径绕过检测、无字幕也整片重编变糊）。 */
+async function detectTextMaskSample(inPath, modes, info) {
+  const nativeImage = _nativeImage();
+  if (!nativeImage) return null;
+  const os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aifuke-detect-'));
+  try {
+    await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vf', 'fps=2', framePattern(dir)]);
+    const frames = fs.readdirSync(dir).filter((f) => f.endsWith('.png')).sort();
+    if (!frames.length) return null;
+    for (const f of frames) {
+      const img = nativeImage.createFromPath(path.join(dir, f));
+      if (!img || img.isEmpty()) continue;
+      const size = img.getSize();
+      const bitmap = img.toBitmap();
+      for (const mode of modes) {
+        const mask = mode === 'watermark'
+          ? buildWatermarkMask(bitmap, size.width, size.height)
+          : buildSubtitleMask(bitmap, size.width, size.height);
+        if (mask.some((v) => v)) return true;
+      }
+    }
+    return false;
+  } catch { return null; } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * 去字幕/去水印（可双开关合并）：至多一次视频编码。
+ *  - 先抽样检测：没检测到文字 → {skipped:true}，原文件不动、零编码
+ *    （任意时长都跳过；旧版 >15s 分块时没检测到也逐块重编码）。
+ *  - 单模式且检测到 → STTN 一次 crf14（原分辨率原帧率）；
+ *    STTN 不可用/失败 → 本机逐帧补画一次编码。
+ *  - 双模式（字幕+水印）→ 本机逐帧双 mask 合并、PNG 中间帧、
+ *    一次 crf14 编码（STTN 双遍=两次编码，是变糊主因，不再走）。
+ *  - 本机路径保原帧率（不四舍五入 fps）、音轨 copy 不重编。
+ *  - 无检测器又无 STTN → skipped 明示，不盲目 delogo 整片重编。
+ * opts: {modes:['subtitle'|'watermark'], mode, engine, onProgress, isCancelled}
+ * 返回 outPath 或 {skipped:true, reason} 或 {engine,path}（STTN）。
+ */
+async function removeTextInpaintMulti(inPath, outPath, opts) {
+  assertDistinct(inPath, outPath, '去字幕/水印');
+  const o = opts || {};
+  const modes = (o.modes && o.modes.length ? o.modes : [o.mode === 'watermark' ? 'watermark' : 'subtitle'])
+    .filter((m, i, a) => (m === 'subtitle' || m === 'watermark') && a.indexOf(m) === i);
+  const info = await probeVideo(inPath);
+  if (!info.duration || !info.width || !info.height) {
+    throw new Error('读不到视频信息，无法去' + (modes.includes('watermark') && modes.length === 1 ? '水印' : '字幕'));
+  }
+  const detected = o.skipDetect ? true : await detectTextMaskSample(inPath, modes, info);
+  if (detected === false) return { skipped: true, reason: 'no-mask', encodes: 0 };
+  if (modes.length === 1 && o.engine !== 'local') {
+    try {
+      const sttn = require('./sttn');
+      const r = await sttn.trySttn(inPath, outPath, modes[0]);
+      if (r) return { ...r, encodes: 1 };
+    } catch (e) {
+      if (o.onProgress) o.onProgress(0); /* STTN失败回落本机补画 */
+    }
+  }
+  const nativeImage = _nativeImage();
+  if (!nativeImage) {
+    // 无检测/补画能力时不盲目整片重编码糊掉成片，如实跳过
+    return { skipped: true, reason: 'no-detector', encodes: 0 };
+  }
+  const fps = info.fps > 0 ? info.fps : 30; // 原帧率，不四舍五入
+  const workDir = outPath + '.inpaint-' + process.pid + '-' + Date.now();
+  const frameDir = path.join(workDir, 'frames');
+  fs.mkdirSync(frameDir, { recursive: true });
+  let anyMask = false;
+  try {
+    await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vf', 'fps=' + fps, framePattern(frameDir)]);
+    const frames = fs.readdirSync(frameDir).filter((f) => f.endsWith('.png')).sort();
+    if (!frames.length) throw new Error('抽帧失败，无法去字幕/水印');
+    for (let i = 0; i < frames.length; i++) {
+      if (o.isCancelled && o.isCancelled()) throw new Error('已取消');
+      const fp = path.join(frameDir, frames[i]);
+      const img = nativeImage.createFromPath(fp);
+      if (!img || img.isEmpty()) continue;
+      const size = img.getSize();
+      let bitmap = img.toBitmap();
+      let repaired = false;
+      for (const mode of modes) {
+        const mask = mode === 'watermark'
+          ? buildWatermarkMask(bitmap, size.width, size.height)
+          : buildSubtitleMask(bitmap, size.width, size.height);
+        const maskCount = mask.reduce((a, v) => a + v, 0);
+        const maskRatio = maskCount / Math.max(1, size.width * size.height);
+        if (maskRatio > 0.12) return { skipped: true, reason: 'mask-too-large', encodes: 0, maskRatio }; // v7.15.21 命中面积超阈值 fail-closed，不抹主体
+        if (maskCount) { bitmap = inpaintBitmap(bitmap, size.width, size.height, mask); repaired = true; }
+      }
+      if (repaired) {
+        anyMask = true;
+        const outImg = nativeImage.createFromBitmap(bitmap, { width: size.width, height: size.height });
+        fs.writeFileSync(fp, outImg.toPNG()); // PNG 无损中间帧
+      }
+      if (o.onProgress) o.onProgress(((i + 1) / frames.length) * 100);
+    }
+    if (!anyMask) return { skipped: true, reason: 'no-mask', encodes: 0 };
+    const args = ['-v', 'error', '-y', '-framerate', String(fps), '-i', framePattern(frameDir),
+      '-i', inPath, '-map', '0:v:0'];
+    if (info.hasAudio) args.push('-map', '1:a:0');
+    args.push('-t', info.duration.toFixed(3),
+      '-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+    if (info.hasAudio) args.push('-c:a', 'copy'); else args.push('-an');
+    args.push('-movflags', '+faststart', outPath);
+    await runFfmpeg(args);
+    return { path: outPath, engine: modes.length > 1 ? 'local-combined' : 'local', encodes: 1 };
+  } finally {
+    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+async function removeTextInpaint(inPath, outPath, opts) {
+  const o = opts || {};
+  return removeTextInpaintMulti(inPath, outPath, { ...o, modes: [o.mode === 'watermark' ? 'watermark' : 'subtitle'] });
+}
+
+module.exports = {
+  _runFfmpegRaw: runFfmpeg, _parseProbeStderr: parseProbeStderr, _ffmpegFailure: ffmpegFailure, _framePattern: framePattern, _samePath: samePath,
+  _pngSize: pngSize, _evaluateQuadrants: evaluateQuadrants, _upscaleBlackBlockGate: upscaleBlackBlockGate,
+  resolveFfmpeg, ffmpegExists, probeDuration, probeVideo, extractFrame, extractTailFrame, extractAudio, extractAudioSegment,
+  decodeAudio, speechBounds, planTrim, trimTake, assemble, assemblePlanned,
+  pressHighlights, extractProductCrop,
+  trimToDuration, enhanceVideo, enhanceVideoAI, findRealEsrgan, muxOriginalAudio, reverseAnalyze, makeAnalysisProxy, preprocessVideo, mixVideos,
+  detectScenes, cutClip, splitByScenes, burnSubtitleText, buildBurnFilter, speedClip, buildSubtitleMask, buildWatermarkMask, inpaintBitmap, removeTextInpaint, removeTextInpaintMulti, detectTextMaskSample,
+  UPLOAD_TARGET_BYTES, planUploadCompress, compressForUpload,
+  postProcessState, applyPostProcessState, sha256File,
+  REVERSE_MAX_BYTES, REVERSE_MAX_SECONDS, REVERSE_MAX_SHOTS,
+  validateReverseInput, assertReverseInput,
+};
