@@ -1,0 +1,285 @@
+onst t = store.tasks.find((x) => x.id === id);
+  if (!t) return { ok: false, error: '任务不存在' };
+  if (t.status === 'running') return { ok: false, error: '这条任务已在生成中，不重复启动' };
+  if (t.status === 'done') return { ok: false, error: '这条任务已完成；要再生成一条请复制任务，避免重复扣费' };
+  const isCangyuan = models.isExternalModel(models.resolveModelKey(t)) || t.kind === 'swap';
+  if (runningTasks.has(id)) return { ok: false, error: '这条任务已在生成中' };
+  if (runningTasks.size >= taskConcurrencyLimit()) { enqueueTask(id); return { ok: true, queued: true }; }
+  /* 同步占位再异步认领本机成片：认领要扫输出目录+probe（全异步限时），
+     若不先占位，连点「拉取成片」会并发启动两次、可能重复提交扣费。 */
+  const prevStatus = t.status;
+  let cancelled = false;
+  const claim = { cancel() { cancelled = true; } };
+  runningTasks.set(id, claim);
+  t.status = 'running'; t.failReason = ''; t.progress = 1;
+  t.stage = '检查本机成片';
+  t.stageNote = '先在本机输出目录找已有成片（不联网、不重复提交）…';
+  store.saveTasks();
+  send('task:changed', publicTask(t));
+  let local = null;
+  try { local = prevStatus === 'redo' ? null : await adoptLocalFinal(t, store); }
+  catch { local = null; /* 认领扫描失败不拦正常生成/对账 */ }
+  if (local || cancelled) {
+    runningTasks.delete(id);
+    if (local && !cancelled) {
+      t.status = 'done'; t.progress = 100; t.stage = '已完成'; t.failReason = '';
+      t.outputPath = local.finalPath; t.finalDuration = +local.duration.toFixed(1);
+      t.stageNote = `成片已在本机（${local.duration.toFixed(1)} 秒），直接认领可预览/下载：${local.finalPath}（未联网、未重复提交）`;
+      setTaskbarProgress(null); setTrayStatus('done', '已完成');
+      store.saveTasks(); sendTaskChangedIfAlive(t);
+      return { ok: true, finalPath: local.finalPath, local: true };
+    }
+    t.status = 'waiting'; t.progress = 0; t.stage = '';
+    t.stageNote = '已取消，未提交任何生成';
+    store.saveTasks(); sendTaskChangedIfAlive(t);
+    return { ok: false, error: '已取消' };
+  }
+  t.startedAt = Date.now();
+  // 生成类（视频生成 / 模板生视频 / 商品生视频）：没有原视频，走直出路径
+  if (t.kind === 'gen' || t.kind === 'tpl' || t.kind === 'prod' || t.kind === 'wm' || t.kind === 'sub') {
+    runningTasks.set(id, { cancel() { cancelled = true; } });
+    try {
+      const result = (t.kind === 'wm' || t.kind === 'sub') ? await runLocalToolTask(t, () => cancelled) : await runGenerationTask(t, () => cancelled);
+      t.status = 'done'; t.progress = 100; t.stage = '已完成';
+      t.stageNote = `成片 ${result.duration.toFixed(1)} 秒，已保存到 ${result.finalPath || ''}` + (result.note ? '；' + result.note : '') + (result.fellBack ? '（你选的文件夹写不进去，已改存到默认文件夹）' : '');
+      t.outputPath = result.finalPath; t.finalDuration = +result.duration.toFixed(1);
+      setTaskbarProgress(null); // N-05：完成，清除任务栏进度
+      setTrayStatus('done', '已完成'); // N-05
+      store.saveTasks();
+      sendTaskChangedIfAlive(t);
+      return { ok: true, finalPath: result.finalPath };
+    } catch (err) {
+      // 对账查询超时不是生成失败：回 waiting，任务号保留，点拉取再试
+      if (err && err.reconcileTimeout) {
+        t.status = 'waiting'; t.stage = '对账拉取'; t.failReason = '';
+        t.stageNote = (err.message || '对账超时') + '；任务号已保留，客户端会自动对账重试，不会重复提交';
+      } else {
+        t.status = 'failed';
+        t.failReason = err.message || String(err);
+        t.stage = '失败';
+      }
+      setTaskbarProgress(null); // N-05
+      setTrayStatus('idle', '空闲'); // N-05
+      store.saveTasks();
+      sendTaskChangedIfAlive(t);
+      return { ok: false, error: t.failReason };
+    } finally {
+      runningTasks.delete(id);
+    }
+  }
+  const pipeline = new Pipeline(store, (ev) => {
+    const task = store.tasks.find((x) => x.id === ev.taskId);
+    if (task) {
+      task.progress = ev.progress;
+      task.stage = ev.stage;
+      task.stageNote = ev.note;
+      setTaskbarProgress(ev.progress); // N-05：任务栏进度条
+      setTrayStatus('running', '生成中 ' + ev.progress + '%'); // N-05：托盘显示生成状态
+      send('task:progress', { id: task.id, progress: ev.progress, stage: ev.stage, note: ev.note });
+    }
+  });
+  runningTasks.set(id, pipeline);
+  try {
+    const result = await pipeline.run(t, { skipLocalAdopt: true }); // 本机成片已在上面认领检查过
+    t.status = 'done';
+    t.progress = 100;
+    t.stage = '已完成';
+    t.stageNote = `成片 ${result.duration.toFixed(1)} 秒，已保存到 ${result.finalPath || ''}` + (result.fellBack ? '（你选的文件夹写不进去，已改存到默认文件夹）' : '');
+    if (result.finalPath) { t.outputPath = result.finalPath; t.finalDuration = +result.duration.toFixed(1); }
+    setTaskbarProgress(null); // N-05：完成，清除任务栏进度
+    setTrayStatus('done', '已完成'); // N-05
+    store.saveTasks();
+    sendTaskChangedIfAlive(t);
+    return { ok: true, finalPath: result.finalPath };
+  } catch (err) {
+    if (err && err.reconcileTimeout) {
+      t.status = 'waiting'; t.stage = '对账拉取'; t.failReason = '';
+      t.stageNote = (err.message || '对账超时') + '；任务号已保留，客户端会自动对账重试，不会重复提交';
+    } else {
+      t.status = 'failed';
+      t.failReason = err.message || String(err);
+      t.stage = '失败';
+    }
+    setTaskbarProgress(null); // N-05
+    setTrayStatus('idle', '空闲'); // N-05
+    store.saveTasks();
+    sendTaskChangedIfAlive(t);
+    return { ok: false, error: t.failReason };
+  } finally {
+    runningTasks.delete(id);
+  }
+}
+
+
+
+/* 重启对账拉成片：已有平台任务号的外部复刻任务只查状态+下载+装配，
+   绝不提交缺失段、绝不重复扣费。未完成保持 waiting 明示进度，
+   用户点「拉取成片」才继续等同一条；终态失败才标 failed 供重试新尝试。 */
+async function reconcileExternalTasksOnStartup() {
+  const candidates = store.tasks.filter((t) => {
+    let outputExists = false;
+    try { outputExists = !!(t.outputPath && fs.statSync(t.outputPath).size > 0); } catch { /* 继续对账 */ }
+    return autoReconcile.isAutoReconcileCandidate(t, {
+      isExternal: models.isExternalModel(models.resolveModelKey(t)) || t.kind === 'swap',
+      outputExists, running: runningCangyuan.has(t.id),
+    });
+  });
+  for (const t of candidates) {
+    if (!store.tasks.some((x) => x.id === t.id) || runningCangyuan.has(t.id)) continue;
+    const pipeline = new Pipeline(store, (ev) => {
+      const task = store.tasks.find((x) => x.id === ev.taskId);
+      if (!task) return;
+      task.progress = ev.progress; task.stage = ev.stage; task.stageNote = ev.note;
+      send('task:progress', { id: task.id, progress: ev.progress, stage: ev.stage, note: ev.note });
+    });
+    runningCangyuan.set(t.id, pipeline);
+    try {
+      const r = await pipeline.reconcileExternalReplication(t);
+      if (!store.tasks.some((x) => x.id === t.id)) continue;
+      if (r.state === 'done') {
+        t.status = 'done'; t.progress = 100; t.stage = '已完成'; t.failReason = '';
+        t.outputPath = r.finalPath; t.finalDuration = +r.duration.toFixed(1);
+        t.stageNote = r.local ? '成片已在本机（重启认领，未联网、未重复提交），可直接预览/下载：' + r.finalPath : '重启对账已凭任务号拉回成片（未重复提交），已保存到 ' + r.finalPath;
+      } else if (r.state === 'pending') {
+        const prog = Math.max(...r.pending.map((x) => Number(x.progress) || 0), 0);
+        t.status = 'waiting'; t.progress = prog; t.stage = '对账拉取'; t.failReason = '';
+        t.stageNote = '已凭任务号对账：平台还在生成' + (prog ? '（' + prog + '%）' : '') + '，未重复提交；客户端会自动对账拉取，不用手动点';
+      } else if (r.state === 'failed') {
+        t.status = 'failed'; t.progress = 0; t.stage = '失败'; t.failReason = r.error || '平台生成失败';
+        t.stageNote = '重启对账确认平台终态失败，旧任务号已清；点重试才会重新提交';
+      } else {
+        // incomplete/no-key/blocked：不自动提交，保留等待并明示原因
+        if (t.status !== 'failed') t.status = 'waiting';
+        t.stage = '对账拉取';
+        t.stageNote = (r.error || '对账未拉齐成片') + '；未自动提交、未重复扣费';
+      }
+    } catch (e) {
+      if (store.tasks.some((x) => x.id === t.id)) {
+        if (t.status !== 'failed') t.status = 'waiting';
+        t.stage = '对账拉取';
+        t.stageNote = '对账拉取没成功（' + String(e.message || e).slice(0, 160) + '）；任务号已保留，客户端会自动对账重试，不会重复提交';
+      }
+    } finally {
+      runningCangyuan.delete(t.id);
+      if (store.tasks.some((x) => x.id === t.id)) { store.saveTasks(); sendTaskChangedIfAlive(t); }
+    }
+    // 逐条让出事件循环：联网对账全程异步限时，不堵界面操作
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+/* v7.15.20 第6项：自动对账调度。有平台任务号的外部复刻任务每60秒
+   自动对账轮询，生成完自动拉取装配到任务卡片（预览+下载/画质提升/删除），
+   不用手动点拉取；只对账已有任务号，绝不重复提交。无候选不排程。 */
+let autoReconcileTimer = null;
+function scheduleAutoReconcile(delayMs) {
+  if (autoReconcileTimer) return;
+  autoReconcileTimer = setTimeout(async () => {
+    autoReconcileTimer = null;
+    try { await reconcileExternalTasksOnStartup(); } catch (e) { slog('自动对账失败: ' + e.message); }
+    const remain = store.tasks.some((t) => {
+      let outputExists = false;
+      try { outputExists = !!(t.outputPath && fs.statSync(t.outputPath).size > 0); } catch { /* 继续 */ }
+      return autoReconcile.isAutoReconcileCandidate(t, {
+        isExternal: models.isExternalModel(models.resolveModelKey(t)) || t.kind === 'swap',
+        outputExists, running: runningCangyuan.has(t.id),
+      });
+    });
+    if (remain) scheduleAutoReconcile(autoReconcile.nextDelayMs('pending'));
+  }, delayMs || autoReconcile.nextDelayMs('pending'));
+  if (autoReconcileTimer.unref) autoReconcileTimer.unref();
+}
+
+// ---------- 重启恢复：付费任务不自动续跑 ----------
+// 上次关闭/重启时正在跑的任务（status=running）落回 waiting。
+// 付费任务（zzai/沧元/漫小白生成、角色替换、视频反推的 ASR+视觉）重启后
+// 绝不自动续跑：自动重提可能重复扣费，用户没在场也无法确认费用。
+// 保持 waiting 并明示，点开始/重试手动继续——已提交段凭存档任务号
+// （segmentTaskIds / externalTaskIds / zzaiTaskId）恢复轮询，不重复提交。
+// 只有免费本机任务（画质提升 enh、去水印 wm、去字幕 sub）自动续跑。
+// redo/failed 需要用户点重试，不自动跑；done 不动。
+const FREE_LOCAL_KINDS = ['enh', 'wm', 'sub'];
+let resumedOnce = false;
+async function resumeUnfinishedTasks() {
+  if (resumedOnce || !store) return;
+  resumedOnce = true;
+  const interrupted = store.tasks.filter((t) => t.status === 'running');
+  for (const t of interrupted) {
+    t.status = 'waiting'; t.progress = 0; t.failReason = ''; t.stage = '';
+    const unknown = jobState.unknownSlots(t);
+    t.stageNote = FREE_LOCAL_KINDS.includes(t.kind)
+      ? '上次关闭时中断，免费本机任务已自动恢复排队'
+      : (unknown.length
+        ? '上次关闭时有提交结果未知（' + unknown.join('、') + '）：先去平台后台核对有没有任务/扣费，确认没有后在任务详情点「已核对后台无此任务，允许重提」，不要直接重试防重复扣费'
+        : '上次关闭时中断：付费任务重启后不自动续跑（防重复扣费），点开始/重试手动继续，已提交段凭任务号恢复轮询不重复提交');
+  }
+  /* 本机成片认领（2026-12-19 用户实测：成片已在 F:\桌面\五哥 输出目录，
+     但 outputPath 没落、状态 waiting，视频管理黑屏无下载，点拉取又联网
+     对账/重装配像卡死）：联网对账之前，先扫本机输出目录按任务 id 后缀
+     *_<id后6位>.mp4 找已有成片（outputPath 本身也算），probe 限时能读
+     到时长就直接标 done 给预览/下载，不联网、不重提。扫描全异步限时，
+     多任务共用目录清单缓存，每条之间让出事件循环，界面不堵。 */
+  const listingCache = new Map();
+  const adopted = [];
+  for (const t of store.tasks) {
+    if (!['waiting', 'failed'].includes(t.status)) continue;
+    if (Array.isArray(t.needsRedo) && t.needsRedo.length) continue;
+    const local = await adoptLocalFinal(t, store, { listingCache }).catch(() => null);
+    // 扫描期间用户可能已点开始（状态变 running）：不抢，交给那条流程认领
+    if (local && ['waiting', 'failed'].includes(t.status) && store.tasks.some((x) => x.id === t.id)) {
+      t.status = 'done'; t.progress = 100; t.stage = '已完成'; t.failReason = '';
+      t.outputPath = local.finalPath; t.finalDuration = +local.duration.toFixed(1);
+      t.stageNote = `成片已在本机（${local.duration.toFixed(1)} 秒，重启认领），可直接预览/下载：${local.finalPath}（未联网、未重复提交）`;
+      adopted.push(t);
+    }
+    await new Promise((r) => setImmediate(r));
+  }
+  if (adopted.length) {
+    store.saveTasks();
+    adopted.forEach((t) => send('task:changed', publicTask(t)));
+    console.log('[resume] 本机成片认领 ' + adopted.length + ' 条（未联网、未重复提交）');
+  }
+  // 原本就 waiting 的付费任务同样明示不自动跑（不改状态、不动费用记录）
+  let paidWaiting = 0;
+  for (const t of store.tasks) {
+    if (t.status === 'waiting' && !FREE_LOCAL_KINDS.includes(t.kind) && !interrupted.includes(t)) {
+      paidWaiting++;
+      if (!t.stageNote) t.stageNote = '付费任务重启后不自动续跑（防重复扣费），点开始手动继续';
+    }
+  }
+  if (interrupted.length || paidWaiting) {
+    store.saveTasks();
+    store.tasks.filter((t) => t.status === 'waiting').forEach((t) => send('task:changed', publicTask(t)));
+  }
+  await reconcileExternalTasksOnStartup();
+  scheduleAutoReconcile();
+  const queue = store.tasks.filter((t) => t.status === 'waiting' && FREE_LOCAL_KINDS.includes(t.kind)).reverse();
+  if (paidWaiting || interrupted.some((t) => !FREE_LOCAL_KINDS.includes(t.kind))) {
+    console.log('[resume] 付费任务保持等待、未自动续跑（防重复扣费），等用户手动开始');
+  }
+  if (!queue.length) return;
+  console.log('[resume] 自动续跑免费本机任务 ' + queue.length + ' 条');
+  for (const t of queue) {
+    const cur = store.tasks.find((x) => x.id === t.id);
+    if (!cur || cur.status !== 'waiting') continue;
+    if (cur.kind === 'enh') { await runEnhanceQueue(); continue; }
+    await runTaskById(cur.id); // wm/sub 本机免费处理
+  }
+  setTaskbarProgress(null);
+  setTrayStatus('idle', '空闲');
+}
+
+ipcMain.handle('stop-task', (_e, id) => {
+  const qi = taskQueue.indexOf(id); if (qi >= 0) { taskQueue.splice(qi, 1); const qt = store.tasks.find((x) => x.id === id); if (qt && qt.status !== 'running') { qt.stage = ''; qt.stageNote = '已取消排队'; store.saveTasks(); send('task:changed', publicTask(qt)); } return { ok: true, message: '已取消排队' }; }
+  const cyPipe = runningCangyuan.get(id);
+  if (cyPipe) { cyPipe.cancel(); return { ok: true, message: '已发送取消，排队段不再提交，已提交段跑完后停下（已预扣段失败才退款）' }; }
+  const t = store.tasks.find((x) => x.id === id);
+  if (t && t.status === 'running') { t.status = 'waiting'; t.progress = 0; store.saveTasks(); send('task:changed', publicTask(t)); }
+  return { ok: true };
+});
+
+ipcMain.handle('get-task-detail', (_e, id) => {
+  const t = store.tasks.find((x) => x.id === id);
+  if (!t) return { ok: false, error: '任务不存在' };
+  return { ok: true, task: { ...publicTask(t), stage: t.stage || '', stageNote: t.stageNote || '' } };
+});
