@@ -1,0 +1,73 @@
+:minmax(0,1fr) minmax(0,1fr);margin-top:0}
+.prod-recipe-card{text-align:left;border:1.5px solid var(--line);background:var(--surface);color:var(--text);border-radius:12px;padding:12px;cursor:pointer;min-height:0;min-width:0;width:100%;overflow:hidden}
+.prod-recipe-card.selected{border-color:var(--blue);background:var(--blueBg)}
+.prod-recipe-card .pr-head{display:flex;align-items:center;gap:8px}
+.prod-recipe-card .pr-name{font-weight:900;font-size:14.5px;flex:1;min-width:0}
+.prod-recipe-card .pr-count{flex:none;font-size:11.5px;font-weight:800;color:var(--blue)}
+.prod-recipe-card .pr-tag{flex:none;font-size:11px;font-weight:700;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--muted)}
+.prod-recipe-card .pr-chain{display:block;margin-top:7px;font-size:12px;color:var(--muted);line-height:1.65;word-break:break-word;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prod-struct-layout{display:grid;grid-template-columns:minmax(0,1fr) 245px;gap:14px;margin-top:12px;align-items:start}
+.prod-struct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(152px,100%),1fr));gap:8px;align-content:start;max-height:52vh;overflow-y:auto;padding:8px 4px 4px 0}
+.prod-struct-btn{position:relative;border:1px solid var(--line);background:var(--surface2);color:var(--text);border-radius:9px;padding:9px 10px;font-size:13px;font-weight:600;cursor:pointer;text-align:left;min-height:42px;line-height:1.4}
+.prod-struct-btn .xn{position:absolute;top:-8px;right:-5px;background:var(--blue);color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;font-weight:800;z-index:1}
+.prod-struct-side{border:1px solid var(--line);border-radius:12px;padding:11px 12px;background:var(--surface2)}
+.prod-struct-side h4{margin:0 0 9px;font-size:13.5px}
+.prod-draft-row{display:flex;align-items:center;gap:7px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.prod-draft-row:last-child{border-bottom:0}
+.prod-draft-row .num{flex:none;width:21px;height:21px;border-radius:50%;background:var(--blueBg);color:var(--blue);font-weight:900;font-size:11.5px;display:flex;align-items:center;justify-content:center}
+.prod-draft-row .nm{flex:1;min-width:0;font-weight:600;word-break:break-word}
+.prod-draft-row button{flex:none;width:26px;height:26px;min-height:26px;border:0;border-radius:50%;background:var(--surface);color:var(--red);cursor:pointer;font-size:13px;padding:0}
+@media(max-width:640px){.prod-struct-layout{grid-template-columns:minmax(0,1fr)}.prod-recipe-inline{grid-template-columns:minmax(0,1fr)}}
+/* 商品页防横向溢出（v7.15.8 真机故障）：grid/flex 子项默认 min-width:auto，
+   配方卡长结构链/右侧任务卡长文本会把整列撑出面板被截断，全部允许收缩 */
+#prodPanel .r11-grid>*{min-width:0}
+#prodPanel .grid2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#prodPanel .grid2>*{min-width:0}
+#prodPanel .r11-side{min-width:0}
+#prodPanel .r11-card{min-width:0;overflow-wrap:break-word}
+#prodPanel .seg button{min-width:0}
+#prodPanel .prod-recipe-card .pr-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:1150px){#prodPanel .r11-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:520px){#prodPanel .grid2{grid-template-columns:minmax(0,1fr)}}
+
+/* ===== v7.15.7 原站逐页对比 ===== */
+.topbar-brand{font-size:19px;font-weight:900;color:var(--blue);letter-spacing:.01em;white-space:nowrap}
+.wall-sentinel{height:1px}
+.wall-card .wc-mute{position:absolute;top:8px;right:8px;width:28px;height:28px;min-height:28px;border:0;border-radius:50%;background:rgba(20,22,26,.5);color:#fff;font-size:14px;display:grid;place-items:center;cursor:pointer;z-index:4;padding:0}
+.wall-card .wc-mute:hover{background:rgba(47,123,255,.7)}
+.prod-recipe-sub{font-size:13.5px;font-weight:900;margin:0 0 9px}
+.enh-sel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;font-size:13px;font-weight:700}
+.vm-batch-dl{background:var(--blue);border-color:var(--blue);color:#fff}
+.vm-batch-dl:hover{background:var(--accent2);border-color:var(--accent2)}
+.vm-batch-del{background:#fde8ef;border-color:#f5c2d4;color:#c2185b}
+.vm-batch-del:hover{background:#fbd3e2}
+.task-list-end{margin:10px 0 2px}
+/* 右侧任务卡竖版：缩略图全宽 9:16，chips/时间/三按钮依次向下 */
+.task-item{display:flex;flex-direction:column;gap:8px;align-items:stretch;padding:12px 0;border-bottom:1px solid var(--line)}
+.task-item .task-check{align-self:flex-start;margin:0;display:inline-block}
+.task-thumb-wrap{position:relative;width:100%;flex:none}
+.task-item .task-thumb{width:100%;aspect-ratio:9/16;object-fit:cover;border-radius:10px;background:#000;display:block}
+.task-thumb-wrap .task-thumb{width:100%}
+.task-item .task-gen-ph{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%}
+.task-chips{display:flex;gap:5px;flex-wrap:wrap}
+.task-chip{background:var(--grayBg);color:var(--muted);font-size:11.5px;font-weight:700;border-radius:5px;padding:2.5px 7px}
+.task-chip.blue{background:#2f7bff;color:#fff}
+.task-time{font-size:12px;color:var(--muted)}
+.task-note{font-size:12.5px;color:var(--muted);line-height:1.5;word-break:break-word}
+.task-item .task-actions{display:flex;gap:8px;flex-wrap:wrap}
+.task-item .task-actions .btn{flex:1;white-space:nowrap}
+.task-item .task-actions:empty{display:none}
+
+/* v7.15.22 界面口径：公告/短长切换/长视频/轮询429/资金四列 */
+.announce-bar{background:linear-gradient(90deg,#2563eb,#7c3aed);color:#fff}
+.announce-inner{max-width:1460px;margin:0 auto;padding:7px 16px;display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700}
+.announce-text{flex:1}
+.announce-close{background:transparent;border:0;color:#fff;cursor:pointer;font-size:14px;padding:2px 6px}
+.poll-notice{max-width:1460px;margin:8px auto 0;padding:8px 14px;border:1px solid var(--amber,#b45309);border-radius:8px;color:var(--amber,#b45309);font-size:13px;font-weight:700}
+.len-seg{display:inline-flex}
+.sd-len{display:inline-flex;border:1px solid var(--line,#ddd);border-radius:999px;overflow:hidden}
+.sd-len button{border:0;background:transparent;padding:6px 14px;cursor:pointer;font-weight:700;color:var(--muted)}
+.sd-len button.active{background:var(--blue,#2563eb);color:#fff}
+.long-note{font-size:12.5px;color:var(--muted);margin:8px 0 0;line-height:1.6}
+.fund-head{font-weight:700;color:var(--muted);font-size:12.5px}
+#sdDurLong{width:110px;vertical-align:middle}
