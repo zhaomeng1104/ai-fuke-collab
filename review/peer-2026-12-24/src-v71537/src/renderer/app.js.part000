@@ -458,7 +458,7 @@
      返回缓存条目 { state, amount, approx }：'ok' 有金额；'pending' 正在估（调用方显示
      “正在预估…”）；'failed' 估失败（调用方显示区间价，不编数字）。估出后自动重画该页费用。 */
   function requestUnitEst(ctx, params) {
-    var key = estUnitKey(params.modelKey, params.seconds, params.res, params.ratio);
+    var key = estUnitKey(params.modelKey, params.seconds, params.res, params.ratio) + (params.revSourceTaskId ? '|rev:' + params.revSourceTaskId : '');
     var extModel = getModel(params.modelKey);
     var extPlan = externalPlan(extModel, params.seconds);
     if (extPlan) {
@@ -477,7 +477,7 @@
     if (!settings.hasKey) { estCache[key] = { state: 'failed', amount: null, noKey: true, failedAt: Date.now() }; return estCache[key]; }
     var seq = ++estSeq;
     estCache[key] = { state: 'pending', amount: null, seq: seq };
-    window.api.estimateGen({ modelKey: params.modelKey, prompt: params.prompt, imageUrls: [], videoUrls: [], audioUrls: [], seconds: params.seconds, resolution: String(params.res || '720P').toLowerCase(), ratio: params.ratio || '9:16' })
+    window.api.estimateGen({ modelKey: params.modelKey, prompt: params.prompt, imageUrls: [], videoUrls: [], audioUrls: [], seconds: params.seconds, resolution: String(params.res || '720P').toLowerCase(), ratio: params.ratio || '9:16', revRegen: !!params.revRegen, revSourceTaskId: params.revSourceTaskId || null })
       .then(function (r) {
         var cur = estCache[key];
         if (!cur || cur.seq !== seq) return; // 参数又变了：丢弃这轮
@@ -1062,8 +1062,4 @@
       });
     } finally {
       balanceLoading = false;
-      renderZzaiState();
-      renderZzaiDialog();
-      renderAccountAccessBoxes();
-    }
-    if (!silent) toast('平台总余额：' + balanceSummaryText())
+ 
