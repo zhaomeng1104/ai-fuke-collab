@@ -17,7 +17,7 @@ assert(app.includes('未覆盖你的修改'), 'edited no-overwrite policy');
 assert(app.includes('fillRevResult(ct.revResult, ct)'), 'card fill');
 assert(app.includes('revState.duration = dur'), 'duration restore');
 assert(!main.includes('migrateLegacyRevResult(t.revResult'), '定稿A: 启动不自动迁移');
-assert(main.includes('revguard.validateRevForGeneration'), 'main authoritative guard');
+assert(main.includes('revguard.guardRevIpc'), 'main authoritative guard');
 assert(app.includes('禁止静默走旧裁剪兜底') || app.includes('请重新反推后再生成'), 'regen intercept');
 
 // 2. 旧格式 100.4s/23镜迁移（首镜 0.0–16.7 长镜，复刻真实旧数据形态）
@@ -60,10 +60,14 @@ assert(!bad.ok && /重新反推/.test(bad.error), 'unmigratable blocked');
 // 已有 segments 不重复迁移、补 segmentSeconds
 const again = reverse.migrateLegacyRevResult(mig.result, {});
 assert(again.ok && !again.migrated && again.result.segmentSeconds.length === segs.length, 'idempotent');
+// 迁移总时长偏差明示：99 vs 100.4 缺口1.4秒，容差内但必须断言
+const migTotal = secs.reduce((a,b)=>a+b,0);
+assert.strictEqual(migTotal, 99, 'migration total 99');
+assert.strictEqual(Math.round((100.4-migTotal)*10)/10, 1.4, 'deviation 1.4 disclosed');
 
 // 3. 检查更新 404 文案与网络超时分开
-assert(/仓库或 Release 不存在/.test(updater.classifyUpdateError('HTTP 404')), '404 wording');
-assert(/不是你的网络问题/.test(updater.classifyUpdateError('HTTP 404')), '404 not network');
+assert(/待核验/.test(updater.classifyUpdateError('HTTP 404')), '404 wording pending verification');
+assert(!/不是你的网络问题/.test(updater.classifyUpdateError('HTTP 404')), '404 no premature root-cause claim');
 assert(/网络超时或连不上/.test(updater.classifyUpdateError('fetch failed ETIMEDOUT')), 'timeout wording');
 (async () => {
   const r = await updater.checkUpdate('7.15.37', { fetchImpl: async () => ({ ok: false, status: 404 }) });

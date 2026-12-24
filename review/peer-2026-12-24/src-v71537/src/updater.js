@@ -101,11 +101,11 @@ async function fetchRelease(doFetch, url, sourceName, timeoutMs) {
   if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
   return parseRelease(await r.json(), sourceName, url);
 }
-/* v7.15.37 错误分类：404=仓库/Release不存在（发布侧问题），与
+/* v7.15.37 错误分类：404=当前更新源返回不存在，根因待双出口核验，与
    网络超时/连不上分开说，不再统称「网络不通」。 */
 function classifyUpdateError(msg) {
   const m = String(msg || '');
-  if (/HTTP 404/.test(m)) return 'HTTP 404（更新仓库或 Release 不存在，属发布侧未就绪，不是你的网络问题）';
+  if (/HTTP 404/.test(m)) return 'HTTP 404（当前更新源返回不存在，仓库/Release 状态与网络路径待核验）';
   if (/HTTP \d+/.test(m)) return m + '（服务器返回错误）';
   if (/timed? ?out|timeout|超时|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|network/i.test(m)) return '网络超时或连不上（' + m.slice(0, 60) + '）';
   return m;
@@ -138,7 +138,7 @@ async function checkUpdate(currentVersion, opts) {
     const all404 = errors.length && errors.every((e) => /HTTP 404/.test(e));
     return { ok: false, manualUrl: MANUAL_DOWNLOAD_URL, manualUrls, notFound: !!all404,
       error: '查更新失败：' + classified.join('；').slice(0, 260)
-        + (all404 ? '。当前版本可正常使用，更新源发布后即可检查' : '。请检查网络后重试') };
+        + (all404 ? '。当前版本可正常使用，根因待双出口核验后再定' : '。请检查网络后重试') };
   }
   // 双源同版时把另一源同名资产挂为 altUrls，下载失败自动切源
   const other = chosen === primary ? mirror : primary;
