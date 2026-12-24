@@ -1,0 +1,497 @@
+odSel.frame);
+        autoFitRes('frame');
+        var fres = effRes('frame');
+        var fratio = activeSegVal('frameRatioSeg', 'data-frame-ratio') || '9:16';
+        /* 预估只收整数秒（分数段会被 400 拒绝，见 1:1 refreshR11Estimate），用
+           Math.round(eff) 问价；流水线按段计费，段长之和与取整后时长一致。 */
+        var fest = frameState.lenMode === 'long' ? longFeeEst('frame', fm, Math.round(eff), fres, fratio) : requestUnitEst('frame', { modelKey: fm.key, seconds: Math.round(eff), res: fres, ratio: fratio, prompt: estPromptFor('frame', { dur: eff }) });
+        var fgenFee = null, ftotal = null, ffeeText, ftotalText;
+        if (fest.state === 'ok') { fgenFee = Math.round(fest.amount * c * 100) / 100; ftotal = Math.round((fgenFee + decomposeFeeEst()) * 100) / 100; ffeeText = totalFeeText(fest, c, 0, false); ftotalText = totalFeeText(fest, c, decomposeFeeEst(), false); }
+        else if (fest.state === 'pending') { ffeeText = '正在预估…'; ftotalText = '正在预估…'; }
+        else { ffeeText = fest.noKey ? '配置 zzai key 后显示预估费用' : '预估接口暂不可用，每秒价：' + fm.priceRange; ftotalText = '—'; }
+        box.innerHTML = feeHtml('frame', { decompose: true, decomposeFeeText: decomposeFeeText(), durText: eff + ' 秒', count: c, saveTip: true, feeText: ffeeText, totalLabel: '预计费用：', totalText: ftotalText, noteText: (frameState.lenMode === 'long' ? (longNoteText(fm, eff, fest.state === 'ok' ? fest.amount : null) + ' ') : '') + '生成费：' + fm.name + ' · ' + fres + ' 单条预估 ' + (fest.state === 'ok' ? unitFeeText(fest) : '—') + ' × ' + eff + ' 秒 × ' + c + ' 条；预计费用 = 生成费 + 拆解重写费（一次拆解共用，金额见上行，以 zzai 账单为准）；生成失败自动退还生成费，拆解费已发生的以账单为准。' });
+      }
+    }
+    var fmf = $('frameModelField');
+    if (fmf) {
+      if (eff === null) { fmf.disabled = true; fmf.innerHTML = '<b>待匹配</b> <span class="mf-sub">读到对标视频时长后自动匹配模型</span>'; }
+      else { fmf.disabled = false; syncModelField('frame'); }
+    }
+    var fsb = $('frameSubmitBtn');
+    if (fsb) fsb.disabled = !!submitLocks['frameSubmitBtn'] || eff === null;
+    var pf = $('framePersonField');
+    if (pf) pf.classList.toggle('hidden', !modelSupportsFace(getModel(modSel.frame)));
+    var fn = $('frameProdImgNote');
+    if (fn) fn.textContent = prodImgNoteText(frameState.imgs.length);
+    renderFrameFit();
+  }
+  async function submitFrame() {
+    var frameModel0 = getModel(modSel.frame);
+    if (!ensureModelKeys(frameModel0, true)) return;
+    if (frameState.probing) { toast('正在读取视频信息，请稍等'); return; }
+    if (!frameState.video) { toast('请先上传对标视频'); return; }
+    var eff = frameEffDur();
+    if (eff === null) { toast('没读到视频时长，请在下方“时长 (随对标)”里手动填写时长后再提交'); return; }
+    var fr2 = frameRange();
+    if (frameState.duration < fr2.min || frameState.duration > fr2.max) { toast('对标视频 ' + Math.round(frameState.duration) + ' 秒超过 ' + fr2.max + ' 秒上限：框架复刻' + fr2.label + '限' + fr2.min + '-' + fr2.max + '秒' + (frameState.lenMode === 'short' ? '，请切到「长视频」（5-165秒）再提交' : '，请换一条')); return; }
+    var m = getModel(modSel.frame);
+    if (frameState.lenMode !== 'long' && !modelDurationFits(m, eff)) { toast(m.name + ' 不支持 ' + eff + ' 秒，请换模型'); return; }
+    var c = Math.max(1, Math.min(50, parseInt(($('frameCount') || {}).value, 10) || 1));
+    autoFitRes('frame');
+    var fres2 = effRes('frame');
+    var fratio2 = activeSegVal('frameRatioSeg', 'data-frame-ratio') || '9:16';
+    /* 单条预估 = /estimate 返回的整条金额（取整后时长问价，见 renderFrameFee）。
+       正在估时拦下请用户稍等；估失败时记 null、按实际扣费结算。 */
+    var frameLongEst = frameState.lenMode === 'long' ? longFeeEst('frame', m, Math.round(eff), fres2, fratio2) : null;
+    if (frameLongEst && frameLongEst.state === 'pending') { toast('正在预估长视频分段费用，请稍等'); return; }
+    if (frameState.lenMode !== 'long' && estUnitPending(m.key, Math.round(eff), fres2, fratio2)) { toast('正在预估费用，请稍等'); return; }
+    var est = frameLongEst ? frameLongEst.amount : estUnitNow(m.key, Math.round(eff), fres2, fratio2);
+    if (!lockBtn('frameSubmitBtn')) return;
+    var frameBtn = $('frameSubmitBtn'), frameBtnText = frameBtn ? frameBtn.textContent : '';
+    try {
+      /* 拆解重写是一步：先让按钮显示这一步（从对标视频拆出框架结构，再按
+         用户产品重写提示词），画一帧后再执行重写 + 提交生成 */
+      if (frameBtn) frameBtn.textContent = '拆解重写中…';
+      await sleep(0);
+      var framePrompt = buildRewritePrompt({ kind: 'frame', dur: eff, keepText: '保持对标视频的叙事节奏、营销结构与镜头结构（分镜顺序、动作、节奏不变），只替换其中的人物、场景与商品。', prodName: ($('frameProdName') || {}).value || '', desc: ($('frameProdInfo') || {}).value || '', country: ($('frameCountry') || {}).value || '中国', lang: ($('frameLang') || {}).value || '普通话', hasProdImg: frameState.imgs.length > 0 });
+      if (frameBtn) frameBtn.textContent = frameBtnText;
+      var r = await window.api.createTasks({
+        clientRequestId: newClientRequestId(),
+        videos: [{ path: frameState.video, name: frameState.videoName || frameState.video, duration: frameState.duration }],
+        /* 框架产品图必须发：之前这里 prod 传 null，用户在框架页上传的 3–5 张
+           产品图全被丢了，流水线没收到产品图就改从对标视频里裁原产品当参考
+           ——等于把原产品又送回去了。首图进 refs.prod，其余的进
+           kindData.refImages，主进程抄进 files.refList、流水线一起上传提交
+           （F-05：之前其余图只“留档”不消费，只有第 1 张起作用）。 */
+        refs: { role: frameState.personImg || null, scene: null, prod: (frameState.imgs[0] || null) },
+        modelKey: m.key, quality: effRes('frame').toLowerCase(), ratio: activeSegVal('frameRatioSeg', 'data-frame-ratio') || '9:16',
+        mode: frameState.lenMode === 'long' ? 'long' : 'short',
+        kind: 'frame', kindData: { prompt: framePrompt, count: c, refImages: frameState.imgs.slice(1), lenMode: frameState.lenMode, targetSeconds: eff, segments: frameState.lenMode === 'long' ? longSegPlan(m, eff).segmentSeconds : undefined },
+        script: '',
+        estCost: est === null ? undefined : Math.round((est + decomposeFeeEst() / c) * 100) / 100,
+        confirmed: true, // 框架页没有改动清单确认入口，提交即确认；不传流水线会直接报错、任务永远启动不了
+      });
+      if (!r.ok) { toast(r.error || '建任务失败'); return; }
+      toast('已拆解重写并加入队列：' + (r.tasks || []).length + ' 条框架复刻任务（' + eff + ' 秒），开始生成后可在右侧任务列表查看进度');
+      enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+      renderModList('frame');
+    } finally { if (frameBtn) frameBtn.textContent = frameBtnText; unlockBtn('frameSubmitBtn'); renderFrameFee(); }
+  }
+
+  /* ================= 1:1 复刻页 ================= */
+  function renderR11Quota() {
+    var el = $('r11Quota'); if (!el) return;
+    var imgs = r11TotalUpImgs();
+    var vid = r11.video ? 1 : 0;
+    el.textContent = '剩余配额：' + (9 - imgs) + '图' + (1 - vid) + '视';
+  }
+  /* 原站 canSubmit 同款（只核表单完整度，不核 key：没 key 时点提交会先弹
+     登录框，和原来一样）：线路已选、视频已上传且不在探查中、时长在 5–300 秒、
+     7 项不全是“保持不变”（原站：至少启用一项替换或去除）、选了“上传替换”的
+     项都已传图、提示词非空。 */
+  function r11CanSubmit() {
+    if (!r11.line || !r11.video || r11.probing) return false;
+    if (!r11.duration || !isFinite(r11.duration) || r11.duration < 5 || r11.duration > 300) return false;
+    var s = r11.set;
+    if (s.product === 'keep' && s.person === 'keep' && s.scene === 'keep' && s.voice === 'keep' && s.dialogue === 'keep' && s.subtitle === 'keep' && s.watermark === 'keep' && s.bgm === 'keep') return false;
+    if ((s.product === 'upload' && !r11UpList('product').length) || (s.person === 'upload' && !r11UpList('person').length) || (s.scene === 'upload' && !r11UpList('scene').length)) return false;
+    if (s.dialogue === 'modify' && !String(r11.dialogueNew || '').trim()) return false; /* C6：修改档新台词必填 */
+    if (!String(r11PromptText() || '').replace(/[\s\u00a0\u3000]+/g, '')) return false;
+    return true;
+  }
+  /* 生成数量 N 条的总价 = 单条预估 × N（原站 calculateTotalCost 同款）。 */
+  function r11TotalWithCount() {
+    if (r11EstTotal === null || r11EstTotal === undefined) return null;
+    return Math.round(r11EstTotal * Math.max(1, r11.count || 1) * 100) / 100;
+  }
+  function updateR11SubmitBtn(totalTxt) {
+    var btn = $('r11SubmitBtn');
+    if (!btn) return;
+    /* 原站同款：必填项没填满时按钮是浅蓝色禁用态（.btn.blue:disabled），
+       不是能点出 toast 的活按钮；文案带 ✦（原站 MagicStick 图标同款）。 */
+    btn.disabled = !!submitLocks['r11SubmitBtn'] || !r11CanSubmit();
+    btn.textContent = '✦ 提交复刻' + (totalTxt ? ' ' + totalTxt : '');
+  }
+  /* live 原站同款：独立费用框已去掉，费用只留在提交按钮上
+     （“✦ 提交复刻 约 ¥X.XX–¥Y.YY”）。这个函数只负责算总价、更新按钮文案。 */
+  function renderR11Cost() {
+    if (!r11.duration || !r11.line) {
+      /* 没算出总价时按钮只写“提交复刻”，不带金额 */
+      updateR11SubmitBtn(null);
+      return;
+    }
+    var key = r11EstCacheKey();
+    /* 已估出：显示预估总价（预估接口标 approximate 时前面加“约”）；数量 N 条时总价 × N */
+    if (key === r11EstKey && r11EstTotal !== null && r11EstTotal !== undefined) {
+      var total = r11TotalWithCount();
+      var cnt = Math.max(1, r11.count || 1);
+      var totalTxt;
+      if (r11EstRange) { // v7.4：有区间显示区间总价（数量 × 区间，精确到分）；没区间显示点值
+        totalTxt = '约 ' + money(Math.round(r11EstRange.low * cnt * 100) / 100) + '–' + money(Math.round(r11EstRange.high * cnt * 100) / 100);
+      } else {
+        totalTxt = (r11EstApprox ? '约 ' : '') + money(total);
+      }
+      /* 算出总价后按钮直接带总价：✦ 提交复刻 约 ¥X.XX（与网页版一致） */
+      updateR11SubmitBtn(totalTxt);
+      return;
+    }
+    /* 估失败 / 还没估：按钮不带金额；还没估时触发一次异步预估 */
+    updateR11SubmitBtn(null);
+    if (key !== r11EstKey) refreshR11Estimate();
+  }
+  /* 上传框内视频预览（与网页版 v39 同结构）：视频文件当 <video> 放进上传框，
+     首帧即缩略图；叠加“视频已就绪”，文件名只当小字贴在左下角 */
+  function renderR11DropPreview() {
+    var drop = $('r11Drop'), v = $('r11DropVideo');
+    if (!drop || !v) return;
+    var show = !!(r11.video && r11.videoName);
+    drop.classList.toggle('has-preview', show);
+    if (show) {
+      var url = fileUrl(r11.video);
+      if (v.getAttribute('src') !== url) v.src = url;
+      var nm = $('r11DropName');
+      if (nm) nm.textContent = r11.videoName + (r11.sizeMB !== null && r11.sizeMB !== undefined ? ' · ' + r11.sizeMB.toFixed(1) + 'MB' : '');
+    } else {
+      v.removeAttribute('src');
+      try { v.load(); } catch (e) {}
+    }
+  }
+  function renderFrameDropPreview() {
+    var drop = $('frameDrop'), v = $('frameDropVideo');
+    if (!drop || !v) return;
+    var show = !!(frameState.video && frameState.videoName);
+    drop.classList.toggle('has-preview', show);
+    if (show) {
+      var url = fileUrl(frameState.video);
+      if (v.getAttribute('src') !== url) v.src = url;
+      var nm = $('frameDropName');
+      if (nm) nm.textContent = frameState.videoName + (frameState.sizeMB !== null && frameState.sizeMB !== undefined ? ' · ' + frameState.sizeMB.toFixed(1) + 'MB' : '');
+    } else {
+      v.removeAttribute('src');
+      try { v.load(); } catch (e) {}
+    }
+  }
+  /* 点预览右上角红 X：清除该视频（清空输入、清掉时长和费用、恢复占位话、
+     1:1 配额回到 9图1视、提交按钮变回不带金额的“提交复刻”） */
+  function clearR11Video(silent) {
+    r11.video = null; r11.videoName = ''; r11.sizeMB = null; r11.duration = null; r11.link = ''; r11.probing = false;
+    var link = $('r11LinkInput'); if (link) link.value = '';
+    var linkChip = $('r11LinkChip'); if (linkChip) linkChip.innerHTML = '';
+    var dur = $('r11DurInput'); if (dur) dur.value = '';
+    setDurLocked('r11DurInput', false); // A-05：视频已移除，时长栏恢复可填
+    var src = $('r11SrcLine'); if (src) src.textContent = '还没选：上传 1 个视频文件，或粘贴抖音链接解析。';
+    var follow = $('r11DurFollow'); if (follow) follow.value = '跟随对标视频';
+    var warn = $('r11VideoWarn'); if (warn) warn.textContent = '';
+    applyR11LongRule();
+    renderR11DropPreview();
+    renderR11Settings();
+    if (!silent) toast('已移除对标视频');
+  }
+  function clearFrameVideo() {
+    frameState.video = null; frameState.videoName = ''; frameState.sizeMB = null; frameState.duration = null; frameState.link = ''; frameState.probing = false;
+    var link = $('frameLinkInput'); if (link) link.value = '';
+    var linkChip = $('frameLinkChip'); if (linkChip) linkChip.innerHTML = '';
+    var dur = $('frameDurInput'); if (dur) dur.value = '';
+    setDurLocked('frameDurInput', false); // A-05：视频已移除，时长栏恢复可填
+    var warn = $('frameVideoWarn'); if (warn) warn.textContent = '';
+    renderFrameDropPreview();
+    renderFrameFee();
+    toast('已移除对标视频');
+  }
+  function openR11LineDialog() {
+    tempLine = r11.line || 1;
+    renderR11LineGrid();
+    /* 未选过线路：隐藏 ✕ 且 Esc 不关（见 keydown 拦截）；已选后重开可关 */
+    var closeBtn = $('r11LineCloseBtn');
+    if (closeBtn) closeBtn.classList.toggle('hidden', !r11.line);
+    var cancelBtn = $('r11LineCancelBtn');
+    if (cancelBtn) cancelBtn.classList.toggle('hidden', !r11.line);
+    var d = $('r11LineDialog');
+    /* live 原站同款：首次打开（还没选过线路）底部只有“确认选择”，没有取消；
+       已选过线路时点“切换线路”重开，底部才有左侧“取消”+ 右侧“确认选择”。 */
+    if (d && !d.open) d.showModal();
+  }
+  function renderR11LineGrid() {
+    var grid = $('r11LinePickGrid');
+    if (!grid) return;
+    /* 卡片格式与网页版同款（live 原站同款）：标题行“线路X 稳定 + 支持 5~300 秒
+       徽章 + 蓝勾”，选中展开四行详情（成功几率 / 使用价格 / 参数支持 / 优点）。
+       价格用本工具 Wan 实价（元/秒），不用原站算力。 */
+    grid.innerHTML = R11_LINE_ORDER.map(function (n) {
+      var m = R11_LINE_META[n];
+      return '<button type="button" class="ckb-pick' + (tempLine === n ? ' selected' : '') + '" data-r11-line-pick="' + n + '">'
+        + '<span class="cp-head"><span class="cp-name">' + esc(R11_LINES[n].name + (R11_LINES[n].unitLabel ? ' ' + R11_LINES[n].unitLabel : ' 效果最好 · 价格贵')) + '</span><span class="cp-chip">支持 5~300 秒</span><span class="cp-check">✓</span></span>'
+        + '<span class="cp-detail">成功几率：<span class="st">' + m.stars + '</span><br>使用价格：' + esc(m.price) + '<br>参数支持：' + esc(m.params) + '<br>优点：' + esc(m.pro) + '</span>'
+        + '</button>';
+    }).join('');
+  }
+  function applyR11Line(n) {
+    r11.line = n;
+    /* 线路四是 MiniMax：v7.4 起 1:1 已支持视频参考（5 秒实测三镜全对），
+       但 Wan 3.0 在 15 秒靴子实测中三镜全对、仍是 1:1 精度首选，选它时
+       在选线路处下方显示提醒；切回 Wan 线路（1–3）时隐藏。 */
+    var mw = $('r11MinimaxWarn');
+    if (mw) { mw.textContent = n === 1 ? '沧元 omni 是复刻主力：¥1.00/15秒段（参考15秒一段，提交参数duration=10），需传统 VIDEO 分组 key；真人脸素材可能被审核拦截。' : (n === 2 ? '沧元 Muse Video 2.0 是 30 秒直出主力：¥0.06/秒，30 秒 ¥1.80，需传统 VIDEO 分组 key。' : (n === 4 ? '沧元 Mini 补段线：¥2.90/约15秒段，需传统 VIDEO 分组 key。' : (n === 3 ? 'zzai Wan 3.0 效果最好、价格贵，按预估接口实价，需 zzai key。' : (n === 5 ? 'zzai 角色替换极速版 ¥0.03/秒，只换人不换产品，保留动作/镜头/音轨；需 1 张人物图，需 zzai key。' : (n === 6 ? '86318 HappyWan ¥3.25/40秒段，480P长段直出换人物换产品，需填 86318 key。' : ''))))); mw.classList.toggle('hidden', !(n >= 1 && n <= 6)); }
+    var def = R11_LINES[n].def;
+    r11.res = def;
+    var field = $('r11LineFieldText');
+    /* live 原站同款：确认后字段只显示“线路X 稳定 支持 5~300 秒”，
+       右侧按钮文案变“切换线路”；价格不塞进字段，弹窗和提交按钮上看得到。 */
+    if (field) field.innerHTML = '<b>' + esc(R11_LINES[n].name + (R11_LINES[n].unitLabel ? ' · ' + R11_LINES[n].unitLabel : ' · 效果最好 · 价格贵')) + '</b> <span style="color:var(--muted);font-weight:400">' + esc(R11_LINES[n].res.join(' / ')) + ' · 支持人脸 · 5–300 秒</span>';
+    var arrow = document.querySelector('#r11LineField .lf-arrow');
+    if (arrow) arrow.textContent = '切换线路';
+    var resSel = $('r11ResSel');
+    if (resSel) {
+      resSel.innerHTML = R11_LINES[n].res.map(function (r) { return '<option value="' + r + '"' + (r === def ? ' selected' : '') + '>' + r + '</option>'; }).join('');
+      resSel.disabled = R11_LINES[n].res.length === 1;
+    }
+    /* v7.10：切线路后带图上限变了（沧元 9 / 其他 6），自动提示词的
+       @图片N 编号要跟着实际带图重编（手动改过的不覆盖）。 */
+    if (!r11PromptEdited) setR11Prompt(buildR11Prompt());
+    renderR11Cost();
+  }
+  function r11SetLabel(key, val) {
+    var base = R11_SET_LABEL[key] + '：' + r11ValText(val);
+    if (val === 'upload' && (key === 'product' || key === 'person' || key === 'scene')) {
+      var lst = r11UpList(key);
+      if (lst.length) base += '（' + lst[0].name + (lst.length > 1 ? ' 等 ' + lst.length + ' 张' : '') + '）';
+    }
+    return base;
+  }
+  function renderR11Settings() {
+    var box = $('r11Settings');
+    if (!box) return;
+    var faceOk = modelSupportsFace(r11LineModel()); // 按当前线路的模型判断（线路 1–3 Wan 3.0、线路 4 MiniMax H3 稳定③，都支持人脸）
+    if (!faceOk && r11.set.person === 'upload') r11.set.person = 'keep';
+    var personUpBtn = document.querySelector('[data-r11-set="person"] button[data-val="upload"]');
+    if (personUpBtn) personUpBtn.style.display = faceOk ? '' : 'none';
+    box.querySelectorAll('[data-r11-set]').forEach(function (g) {
+      var key = g.getAttribute('data-r11-set');
+      var cur = r11.set[key];
+      g.querySelectorAll('button').forEach(function (b) {
+        var val = b.getAttribute('data-val');
+        var on = val === cur;
+        b.classList.toggle('active', on);
+        if (on) b.setAttribute('aria-pressed', 'true');
+        else b.removeAttribute('aria-pressed');
+      });
+    });
+    /* v7.7：生成方式开关（逐段/一起）与 7 个替换开关同款分段按钮，
+       在生成参数配置区，不在 #r11Settings 里，单独同步选中态 */
+    document.querySelectorAll('[data-r11-genmode] button').forEach(function (b) {
+      var on = b.getAttribute('data-val') === (r11.genMode === 'parallel' ? 'parallel' : 'serial');
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-pressed', 'true');
+      else b.removeAttribute('aria-pressed');
+    });
+    ['product', 'person', 'scene'].forEach(function (key) {
+      var up = $('r11Up-' + key);
+      if (up) up.classList.toggle('hidden', r11.set[key] !== 'upload');
+      var dropLabel = $('r11Img-' + key);
+      /* v7.10：多张缩略图排布、逐张小 × 删除；配额没满时上传框保留
+         （可继续加图），满 9 张才隐藏。 */
+      if (dropLabel) dropLabel.style.display = r11TotalUpImgs() >= 9 ? 'none' : '';
+      var chip = $('r11ImgChip-' + key);
+      if (chip) chip.innerHTML = r11UpList(key).map(function (f, idx) {
+        return '<span class="r11-thumb"><img src="' + esc(fileUrl(f.path)) + '" alt=""><button type="button" class="r11-thumb-x" data-r11-rm-img="' + key + '" data-r11-rm-idx="' + idx + '" aria-label="移除图片">✕</button></span>';
+      }).join('');
+    });
+    /* 长视频（≥16 秒）时原站把角色、音色的“自动匹配”选项隐藏并重置回
+       保持不变（handleModelChange 同款）；场景的自动匹配不隐藏。 */
+    var isLong = r11IsLong();
+    ['person', 'voice'].forEach(function (key) {
+      var g = box.querySelector('[data-r11-set="' + key + '"]');
+      if (!g) return;
+      g.querySelectorAll('button[data-val="auto"]').forEach(function (b) { b.style.display = isLong ? 'none' : ''; });
+    });
+    var dlgWrap = $('r11DialogueNewWrap');
+    if (dlgWrap) dlgWrap.classList.toggle('hidden', r11.set.dialogue !== 'modify');
+    var dlgCount = $('r11DialogueCount');
+    if (dlgCount) dlgCount.textContent = String(r11.dialogueNew || '').length + '/500';
+    var promptEl = $('r11Prompt');
+    if (promptEl && !r11PromptEdited) setR11Prompt(buildR11Prompt());
+    renderR11Quota();
+    renderR11Cost();
+  }
+  function applyR11LongRule() {
+    if (!r11IsLong()) return;
+    if (r11.set.person === 'auto') { r11.set.person = 'keep'; }
+    if (r11.set.voice === 'auto') { r11.set.voice = 'keep'; }
+  }
+  async function submitR11() {
+    if (!r11.line) { toast('请先选择线路'); openR11LineDialog(); return; }
+    if (!ensureModelKeys(r11LineModel(), true)) return;
+    if (r11.probing) { toast('正在读取视频信息，请稍等'); return; }
+    if (!r11.video) { toast('请先上传对标视频'); return; }
+    if (!r11.duration || !isFinite(r11.duration) || r11.duration <= 0) { toast('没读到视频时长，请手动填写时长后再提交'); return; }
+    if (r11.duration < 5 || r11.duration > 300) { toast('对标视频时长需在 5–300 秒之间'); return; }
+    /* 原站 canSubmit 拦截：8 项全是“保持不变”不允许生成（提示词也非空才可提） */
+    var s0 = r11.set;
+    if (s0.product === 'keep' && s0.person === 'keep' && s0.scene === 'keep' && s0.voice === 'keep' && s0.dialogue === 'keep' && s0.subtitle === 'keep' && s0.watermark === 'keep' && s0.bgm === 'keep') { toast('至少需要启用一项替换或去除设置才能生成！'); return; }
+    /* v7.10：按当前线路上限截取替换图（沧元全带，其他线最多 6 张），
+       截了就明说，不静默丢图。 */
+    var effUps = r11EffectiveUps();
+    if (effUps.truncated > 0) toast('当前线路每段最多带 ' + r11ImgCap() + ' 张替换图，已按商品→角色→场景顺序截取前 ' + r11ImgCap() + ' 张，超出 ' + effUps.truncated + ' 张不带');
+    if (s0.dialogue === 'modify' && !String(r11.dialogueNew || '').trim()) { toast('对白台词选了「修改」，请先填新台词（必填，最多500字）'); var dn = $('r11DialogueNew'); if (dn) dn.focus(); return; }
+    var prompt = r11PromptText() || buildR11Prompt();
+    var est = r11TotalCost();
+    /* v7.10：去掉预扣确认弹窗（用户要求），费用已在提交按钮上显示，点提交直接提交。 */
+    var count = 1; // R-04：原站 1:1 生成数量固定 1 条禁用（usage-compare：网页版与客户端固定 1 条禁用）；不再按 r11.count 建多条
+    if (!lockBtn('r11SubmitBtn')) return;
+    try {
+      var createdIds = [];
+      for (var ci = 0; ci < count; ci++) {
+        var r = await window.api.createTasks({
+          clientRequestId: newClientRequestId(),
+          videos: [{ path: r11.video, name: r11.videoName || r11.video, duration: r11.duration }],
+          refs: { role: effUps.person[0] || null, scene: effUps.scene[0] || null, prod: effUps.product[0] || null, prodList: effUps.product, roleList: effUps.person, sceneList: effUps.scene },
+          mode: r11.duration >= 60 ? 'long' : 'short',
+          genMode: r11.genMode === 'parallel' ? 'parallel' : 'serial', // v7.7 生成方式写进任务记录
+          modelKey: r11LineModelKey(), quality: r11.res.toLowerCase(), ratio: r11.ratio,
+          kind: 'r11', kindData: { prompt: prompt, line: r11.line, r11Set: r11.set, dialogue_new: s0.dialogue === 'modify' ? String(r11.dialogueNew || '').trim().slice(0, 500) : undefined, r11ImgCounts: { product: effUps.product.length, person: effUps.person.length, scene: effUps.scene.length } },
+          script: '',
+          estCost: est,
+          confirmed: true, // 1:1 页没有改动清单确认入口，提交即确认；不传流水线会直接报错、任务永远启动不了
+        });
+        if (!r.ok) { toast(r.error || '建任务失败'); break; }
+        createdIds = createdIds.concat((r.tasks || []).map(function (t) { return t.id; }));
+      }
+      if (!createdIds.length) return;
+      toast('已加入队列：' + createdIds.length + ' 条 1:1 复刻任务（' + r11.duration + ' 秒' + (est !== null && est !== undefined ? ' · 单条预计 ' + (r11EstRange ? '约 ' + money(r11EstRange.low) + '–' + money(r11EstRange.high) : '¥' + est.toFixed(2)) : '') + '），开始生成后可在右侧任务列表查看进度');
+      enqueueAutoStart(createdIds);
+      /* live 原站同款：提交后表单清空（对标视频和替换图移除），开关选择保留，
+         费用归零（按钮变回不带金额的“提交复刻”）。任务已在主进程建好，
+         清空表单不影响已提交的任务；选了“上传替换”的项没图时提交按钮会
+         再次置灰，和原站一样。 */
+      clearR11Video(true);
+      r11.ups = { product: [], person: [], scene: [] };
+      r11PromptEdited = false;
+      renderR11Settings();
+      renderR11Tasks();
+    } finally { unlockBtn('r11SubmitBtn'); renderR11Cost(); }
+  }
+  /* 批量管理模式：平时卡片上不显示复选框（live 原站同款），点“批量管理”
+     进入批量模式才显示复选框，勾选后出现批量操作条。 */
+  var r11BatchMode = false;
+  function renderR11Tasks() {
+    var list = $('r11TaskList'), empty = $('r11TaskEmpty');
+    if (!list) return;
+    var r11Tasks = tasks.filter(function (t) { return t.kind === 'r11'; });
+    /* live 原站同款：无任务时右侧只有介绍卡，有任务时介绍卡被任务列表取代。 */
+    var hero = $('r11PreviewBox'), card = $('r11TaskCard'), introCard = $('r11PreviewCard');
+    if (hero) hero.style.display = r11Tasks.length ? 'none' : '';
+    if (introCard) introCard.style.display = r11Tasks.length ? 'none' : '';
+    if (card) card.style.display = r11Tasks.length ? '' : 'none';
+    var endEl = $('r11TaskEnd');
+    if (endEl) endEl.style.display = r11Tasks.length ? '' : 'none';
+    if (empty) empty.style.display = r11Tasks.length ? 'none' : '';
+    if (!r11Tasks.length) { list.innerHTML = ''; renderR11BatchBar(r11Tasks); return; }
+    list.innerHTML = r11Tasks.map(function (t) { return taskItemHtml(t); }).join('');
+    observeThumbVideos(list);
+    renderR11BatchBar(r11Tasks);
+  }
+  function renderR11BatchBar(r11Tasks) {
+    var bar = $('r11BatchBar');
+    if (!bar) return;
+    var sel = r11Tasks.filter(function (t) { return selected[t.id]; });
+    /* 批量操作条在批量模式下就显示（哪怕 0 条选中，条上“已选 0 条”就是
+       给这个状态看的），而不是等到勾了才出现——否则用户进批量模式看不到
+       操作入口。只按选中数切换时，进批量模式条一直藏着（S15e 挂的根因）。 */
+    bar.classList.toggle('hidden', !r11BatchMode || !r11Tasks.length);
+    var info = $('r11BatchInfo');
+    if (info) info.textContent = '已选 ' + sel.length + ' 条';
+  }
+
+
+  /* 完成态卡片缩略图右上角的圆形静音切换图标（原站同款；视频默认静音自动播放） */
+  var svgSpeakerMuted = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3z"/><path d="M16.5 9.5l5 5m0-5l-5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>';
+  var svgSpeakerOn = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M18.8 6a8.5 8.5 0 0 1 0 12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>';
+
+  /* 各页任务列表（与视频管理页同口径）：生成中按原站占位卡显示——
+     蓝绿渐变 9:16 占位 + “生成中… 您可以关掉页面，暂时离开”，无进度条、
+     无百分比、无阶段文字、无任何按钮（2026-12-09 live 实测）。
+     完成态按原站：缩略图是成片原地静音自动播放的视频（右上角圆形静音
+     切换），下方线路标签 + “6s / 9:16 / 480P”+ 时间，按钮只有蓝色
+     “下载”、绿色描边“画质提升”、红色描边“删除”（无详情、无打开）。
+     点卡片正文无任何反应（live 实测）。失败卡保留详情/重试/删除——
+     失败原因只在详情弹窗和视频管理页看得到，原站失败卡未实测，先保留。 */
+  function localTaskLabel(t) {
+    if (!t) return '';
+    if (t.kind === 'enh') return '本机处理 · ' + ((t.kindData && t.kindData.mode === 'ai') ? 'AI超分' : '快速放大') + '（免费）';
+    if (t.kind === 'wm') return '本机处理 · 去水印（免费）';
+    if (t.kind === 'sub') return '本机处理 · 去字幕（免费）';
+    return '';
+  }
+  /* v7.15.26 费用闸门暂停态：文案让点重试继续，卡片必须真有按钮 */
+  function isGatePaused(t) { return !!(t && t.status === 'failed' && /已暂停后续段|回执未确认参考/.test(String(t.failReason || t.error || ''))); }
+  function gatePausedActions(t) {
+    return '<button class="btn small primary" type="button" data-task-retry="' + esc(t.id) + '">重试继续剩余段</button>'
+      + '<button class="btn small" type="button" data-task-stop-line="' + esc(t.id) + '">停下换线</button>'
+      + '<button class="btn small btn-red-line" type="button" data-task-del="' + esc(t.id) + '">删除</button>'; /* 未完成不显示下载/画质提升，失败/暂停保留删除清理入口 */
+  }
+  function taskItemHtml(t) {
+    var d = taskDur(t);
+    var cost = '';
+    if (t.spent !== undefined && t.spent !== null) cost = '实扣 ¥' + Number(t.spent).toFixed(2);
+    else if (t.estCost) cost = '预计 ¥' + Number(t.estCost).toFixed(2);
+    /* 竖版卡（原站同款）：缩略图全宽 9:16 静音自播 + 右上静音图标，下方
+       标签 chips（真实模型名蓝标 + 时长/比例/分辨率灰标 + 逐段/一起灰标）、
+       时间行、三按钮；不显示任务名标题行。时长向上取整。 */
+    var localLabel = (typeof localTaskLabel === 'function' ? localTaskLabel(t) : '');
+    var modelName = localLabel || t.model || ((typeof getModel === 'function' ? getModel(t.modelKey || '') : null) || {}).name || t.modelKey || '';
+    var chips = '';
+    if (modelName) chips += '<span class="task-chip blue">' + esc(modelName) + '</span>';
+    if (d) chips += '<span class="task-chip">' + Math.ceil(d) + 's</span>';
+    if (t.ratio && t.kind !== 'enh') chips += '<span class="task-chip">' + esc(t.ratio) + '</span>';
+    if (t.quality) chips += '<span class="task-chip">' + esc(String(t.quality).toUpperCase()) + '</span>';
+    if (t.kind === 'r11') chips += '<span class="task-chip">' + (t.genMode === 'parallel' ? '一起生成' : '逐段生成') + '</span>';
+    /* 成片文件真在本机（主进程 outputExists 核实）就按完成卡显示，不看 status：
+       状态停在 waiting/running/failed 也不能黑屏、不能再给拉取/开始（点了会
+       重复提交扣费）。无成片才走等待/生成中流程。 */
+    var hasOutput = !isGatePaused(t) && !!(t.outputPath && t.outputExists === true && t.status !== 'running' && !(t.hasRemoteTask && t.status !== 'done')); /* 暂停卡优先：首段落盘也不算成片，显示重试/停下/删除 */ /* v7.15.20第7项:平台未完成/状态未知不显示下载 */
+    var startLabel = t.hasRemoteTask ? '拉取成片' : '开始生成';
+    var thumb;
+    if (hasOutput) {
+      /* 缩略图 data-src 懒加载：进视口才加载播放，滚出暂停卸 src 释放播放器 */
+      thumb = '<div class="task-thumb-wrap"><video id="taskVideo-' + esc(t.id) + '" class="task-thumb task-thumb-video" data-src="' + esc(fileUrl(t.outputPath)) + '" autoplay muted loop playsinline preload="none"></video>'
+        + '<button type="button" class="task-mute" data-task-mute="' + esc(t.id) + '" aria-label="切换静音">' + svgSpeakerMuted + '</button></div>';
+    } else if (t.status === 'running') {
+      thumb = '<div class="task-thumb task-gen-ph" title="生成中..."><b>生成中…</b><span>您可以关掉页面，暂时离开</span></div>';
+    } else {
+      thumb = '<img class="task-thumb" src="' + esc(t.thumb || THUMB_PLACEHOLDER) + '" alt="" onerror="this.style.display=\'none\'">';
+    }
+    var timeLine = t.createdAt ? esc(fmtDateTime(t.createdAt)) : '';
+    var note = '';
+    if (isGatePaused(t)) note = '<div class="task-note" style="color:var(--red)">视频处理: 失败 · ' + esc(t.failReason || t.error || '') + '</div>';
+    else if (!hasOutput && t.status === 'failed') note = '<div class="task-note" style="color:var(--red)">视频处理: 失败' + ((t.failReason || t.error) ? ' · ' + esc(t.failReason || t.error) : '') + '</div>';
+    else if (!hasOutput && t.status === 'waiting') note = '<div class="task-note">' + esc(statusLabel(t.status)) + (cost ? ' · ' + esc(cost) : '') + '</div>';
+    var actions = '';
+    if (isGatePaused(t)) {
+      actions = gatePausedActions(t);
+    } else if (hasOutput) {
+      actions = '<button class="btn small primary" type="button" data-task-download="' + esc(t.id) + '">下载</button>'
+        + '<button class="btn small btn-green-line" type="button" data-task-enhance-goto="' + esc(t.id) + '">画质提升</button>'
+        + '<button class="btn small btn-red-line" type="button" data-task-del="' + esc(t.id) + '">删除</button>';
+    } else if (t.status === 'running') {
+      /* 生成中三按钮禁用（不挂动作属性，点不动），title 明示原因 */
+      actions = ''; /* 生成中未完成：不显示下载/画质提升/删除 */
+    } else {
+      actions = '<button class="btn small" type="button" data-task-detail="' + esc(t.id) + '">详情</button>'
+        + (t.status === 'waiting' ? '<button class="btn small primary" type="button" data-task-start="' + esc(t.id) + '">' + startLabel + '</button>'
+          + '<button class="btn small btn-red-line" type="button" data-task-del="' + esc(t.id) + '">删除</button>' : '') /* 等待卡保留删除，卡死坏卡能清 */
+        + (t.status === 'failed' ? '<button class="btn small" type="button" data-task-retry="' + esc(t.id) + '">' + (t.hasRemoteTask ? '拉取成片' : '重试') + '</button>'
+          + '<button class="btn small btn-red-line" type="button" data-task-del="' + esc(t.id) + '">删除</button>' : ''); /* 失败保留删除清理入口，未完成不显示下载/画质提升 */
+    }
+    /* 复选框仅批量模式（1:1 页批量管理）出现 */
+    var check = (typeof r11BatchMode !== 'undefined' && r11BatchMode && t.kind === 'r11')
+      ? '<input type="checkbox" class="task-check" data-task-check="' + esc(t.id) + '"' + (selected[t.id] ? ' checked' : '') + '>' : '';
+    return '<div class="task-item" data-task="' + esc(t.id) + '">'
+      + check
+      + thumb
+      + (chips ? '<div class="task-chips">' + chips + '</div>' : '')
+      + (timeLine ? '<div class="task-time">' + timeLine + '</div>' : '')
+      + note
+      + '<div class="task-actions">' + actions + '</div></div>';
+  }
+  /* 完成态缩略图懒加载（配合上面 data-src）：进入视口才加载并播放，
+     滚出视口暂
