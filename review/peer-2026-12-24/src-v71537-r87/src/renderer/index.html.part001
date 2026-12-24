@@ -1,0 +1,314 @@
+adge">AI 商品生视频</span></div>
+<div class="panel-b">
+<div class="r11-grid">
+<div>
+<div class="prod-head">
+<div class="seg len-seg" id="prodLenSeg" role="group" aria-label="视频长度" style="margin-bottom:10px"><button type="button" data-prod-len="short" class="active">短视频</button><button type="button" data-prod-len="long">长视频</button></div><p class="sect-t" style="margin-top:0;padding-top:0;border-top:0">1. 上传商品素材</p>
+<div class="prod-quota"><span id="prodQuotaLabel">剩余 9图/1视/0音</span><br><span id="prodFaceLabel">当前模型支持人脸</span></div>
+</div>
+<div class="field">
+<label id="prodImg" tabindex="0" role="button" class="prod-upload-tile"><span class="prod-plus">+</span><span>上传</span></label>
+<div style="font-size:12.5px;color:var(--muted);margin-top:7px">已上传 <span id="prodImgCount">0</span>/9 · 产品图建议 3–5 张，白底图 + 使用场景图搭配最好</div>
+<div class="chips" id="prodImgChips"></div><div class="dur-line" id="prodImgNote"></div></div>
+<details class="prod-fold" id="prodPersonSceneFold">
+<summary>固定人物 / 场景（选填）</summary>
+<div class="grid2">
+<div class="field" style="margin-bottom:0"><label id="prodPersonImg" tabindex="0" role="button">人物设定图（已传 <span id="prodPersonCount">0</span> 张）</label>
+<label class="drop" for="prodPersonImg"><span class="prod-plus">+</span><span class="drop-title">+ 人物</span><br><span class="drop-sub">出镜人物按这张图来；不传则按目标国家自动匹配</span></label>
+<div class="chips" id="prodPersonImgChip"></div></div>
+<div class="field" style="margin-bottom:0"><label id="prodSceneImg" tabindex="0" role="button">场景设定图（已传 <span id="prodSceneCount">0</span> 张）</label>
+<label class="drop" for="prodSceneImg"><span class="prod-plus">+</span><span class="drop-title">+ 场景</span><br><span class="drop-sub">视频场景按这张图来；不传则按目标国家本土化生成</span></label>
+<div class="chips" id="prodSceneImgChip"></div></div>
+</div>
+</details>
+<p class="sect-t">2. 视频结构搭配 <span style="color:var(--red)">*</span> <span style="float:right;font-weight:400;color:var(--muted);font-size:12.5px" id="prodSelCount">已选 4/12</span></p>
+<div class="seg prod-mode" id="prodModeSeg"><button type="button" data-prod-mode="recipe" class="active">一键套用配方</button><button type="button" data-prod-mode="free">自由搭配结构</button></div>
+<div id="prodRecipeArea">
+<p class="prod-recipe-sub">爆款组合配方</p>
+<div class="prod-recipe-grid prod-recipe-inline" id="prodRecipeGridInline"></div>
+<button class="prod-browse-btn" type="button" id="prodRecipeBrowseBtn">浏览全部（共 9 套）›</button>
+</div>
+<div class="prod-sel-head"><span class="st-t" id="prodSelTitle">已选结构 4/12</span><span class="st-s">结构按此顺序生成，顺序越靠前出现越早</span><button class="btn small danger hidden" type="button" id="prodClearBtn">清空</button></div>
+<div id="prodSelList"></div>
+<div class="prod-order" id="prodSelOrder"></div>
+<div id="prodFreeArea" class="hidden" style="margin-top:12px">
+<button type="button" class="prod-add-btn" id="prodStructAddBtn">＋ 自由添加 / 搭配结构（共 60 种）</button>
+</div>
+<p class="sect-t">3. 生成参数</p>
+<div class="field"><div class="up-head" style="margin-bottom:6px"><label for="prodName" style="margin:0">商品名称 <span style="color:var(--red)">*</span></label><span class="up-count" id="prodNameCount">0/100</span></div><input class="input" id="prodName" maxlength="100" placeholder="例：挂脖风扇USB充电静音便携式小风扇"></div>
+<div class="field"><div class="up-head" style="margin-bottom:6px"><label for="prodInfo" style="margin:0">核心卖点</label><span style="font-size:12px;color:var(--muted)">选填 · 留空由AI自动识图挖掘</span></div><textarea class="input" id="prodInfo" style="min-height:64px" placeholder="可填写材质、痛点、使用场景或核心优势..."></textarea></div>
+<div class="grid2">
+<div class="field"><label for="prodCountry">目标国家</label><select class="input" id="prodCountry"><option>中国</option><option>美国</option><option>英国</option><option>加拿大</option><option>澳大利亚</option><option>日本</option><option>韩国</option><option>印度尼西亚</option><option>泰国</option><option>越南</option><option>马来西亚</option><option>菲律宾</option><option>新加坡</option><option>印度</option><option>巴西</option><option>墨西哥</option><option>德国</option><option>法国</option><option>西班牙</option><option>意大利</option><option>俄罗斯</option></select><small>决定场景本土化和出镜人物人种。</small></div>
+<div class="field"><label for="prodLang">视频语言</label><select class="input" id="prodLang"><option>普通话</option><option>东北话</option><option>四川话</option><option>河南话</option><option>山东话</option><option>上海话</option><option>粤语</option><option>客家话</option><option>湖南话</option><option>江西话</option><option>英语</option><option>日语</option><option>马来语</option><option>泰语</option><option>越南语</option><option>印尼语</option><option>西班牙语</option><option>德语</option><option>葡萄牙语</option><option>意大利语</option><option>法语</option><option>俄语</option><option>韩语</option><option>哈萨克语</option></select><small>决定对白语言。</small></div>
+</div>
+<div class="field"><label for="prodDurRange" id="prodDurLabel">时长（秒）5-30s</label>
+<div class="prod-stepper"><button type="button" class="step-btn" id="prodDurMinus" aria-label="时长减 1 秒">−</button><input type="range" id="prodDurRange" min="5" max="30" step="1" value="5"><button type="button" class="step-btn" id="prodDurPlus" aria-label="时长加 1 秒">+</button><span class="prod-dur-val" id="prodDurVal">5 秒</span></div>
+<small id="prodDurNote"></small><p class="long-note hidden" id="prodLongNote"></p></div>
+<div class="grid2">
+<div class="field"><label>画面比例</label><div class="seg" id="prodRatioSeg"><button type="button" data-prod-ratio="9:16" class="active">9:16</button><button type="button" data-prod-ratio="16:9">16:9</button></div></div>
+<div class="field"><label for="prodResSel">分辨率</label><select class="input" id="prodResSel" data-res-for="prod"><option>480P</option><option selected>720P</option><option>768P</option><option>1080P</option></select><small id="prodResNote"></small></div>
+<div class="field"><label for="prodCount">生成数量（单次最多50）</label>
+<div class="prod-stepper"><button type="button" class="step-btn" id="prodCountMinus" aria-label="数量减 1">−</button><input class="input" id="prodCount" type="number" min="1" max="50" step="1" value="1"><button type="button" class="step-btn" id="prodCountPlus" aria-label="数量加 1">+</button></div>
+<small>默认 1 条，最多 50 条；每条都是全新生成，不会一模一样。</small></div>
+</div>
+<div class="field">
+<label>生成模型 <span style="color:var(--red)">* 必选</span></label>
+<button type="button" class="line-field model-field" data-model-field="prod" id="prodModelField"></button>
+<div class="port-line" id="prodPortLine"></div>
+<small id="prodModelNote"></small>
+</div>
+<div class="fee-box hidden" id="prodFeeBox"></div>
+<div class="prod-submit-bar"><button class="btn blue big" type="button" id="prodSubmitBtn" disabled>请先上传商品素材</button></div>
+<p class="cloud-note">提交后在本机开始生成，关闭窗口后仍在托盘后台继续生成（点托盘图标可重新打开），只有电脑关机/断电才会停；成片保存到你选的文件夹。生成失败不扣费。</p>
+</div>
+<div class="r11-side">
+<div class="r11-card"><div style="display:flex;align-items:center;gap:8px"><h3 style="margin:0;flex:1">爆款 AI 带货视频</h3><button class="btn small" type="button" id="prodBatchBtn">批量管理</button></div><p style="font-size:12.5px;color:var(--muted);margin:8px 0 9px">上传商品 → 自由搭配视频结构 → AI 定制带货脚本一键成片</p><div id="prodPreviewBox"><div class="r11-preview-ph"><b>还没有选中任务</b>在下方任务列表里点一张卡片，这里会显示任务信息和成片。</div></div></div>
+<div class="r11-card"><h3>我的商品视频任务</h3><div id="prodTaskList" style="margin-top:11px"></div><p class="wall-end task-list-end">—— 到底啦 ——</p><div class="empty" id="prodTaskEmpty" style="padding:16px 8px"><b>还没有商品视频任务</b>左侧填好后点「提交生成」，任务会出现在这里。</div></div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 视频复刻[框架] ============ -->
+<section class="panel hidden" id="framePanel" aria-labelledby="frameTitle">
+<div class="panel-h"><div><h2 id="frameTitle">视频框架复刻</h2><p>视频复刻 / 一键拆解全网爆款视频，AI精准像素级反推分镜与话术，换品生成你的专属带货视频</p></div></div>
+<div class="panel-b">
+<div class="seg len-seg" id="frameLenSeg" role="group" aria-label="视频长度" style="margin-bottom:10px"><button type="button" data-frame-len="short" class="active">短视频</button><button type="button" data-frame-len="long">长视频</button></div><p style="font-size:12.5px;color:var(--muted);margin-bottom:12px" id="frameIntro">框架复刻（短视频）支持 5-45 秒对标视频，150MB内；超过 30 秒的，按比例压缩到 30 秒生成。更长的对标视频请切到「长视频」（5-165 秒，按模型单段上限分段拼接，费用人民币明示）。</p>
+<div class="r11-grid">
+<div>
+<p class="sect-t" style="margin-top:0;padding-top:0;border-top:0">① 对标视频 <span style="font-weight:400;color:var(--muted);font-size:12.5px" id="frameRangeHint">(短视频限5-45秒，长视频5-165秒，150MB内，支持人脸)</span></p>
+<div class="drop" id="frameDrop">
+<span class="drop-title">点击或拖拽文件到这里</span><br>
+<span class="drop-sub" id="frameDropSub">最大 150MB，时长 5–45 秒（长视频 5–165 秒），最多 1 个文件 · MP4 / MOV</span>
+<span class="drop-preview" id="frameDropPreview">
+<video id="frameDropVideo" muted playsinline preload="metadata"></video>
+<span class="drop-ready">视频已就绪</span>
+<span class="drop-name" id="frameDropName"></span>
+<button type="button" class="drop-x" id="frameDropX" aria-label="移除对标视频">✕</button>
+</span>
+</div>
+<div class="dur-line" id="frameVideoWarn" style="color:var(--red)"></div>
+<div class="field" style="margin-top:12px">
+<label for="frameLinkInput">或粘贴抖音链接解析</label>
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<input class="input" id="frameLinkInput" placeholder="https://www.douyin.com/video/……" style="flex:1;min-width:200px">
+<button class="btn blue" type="button" id="frameParseBtn" style="min-height:42px">解析</button>
+</div>
+<small>解析后自动下载原视频并读入时长（最大 150MB）；超过 30 秒的视频生成时按比例压缩到 30 秒。</small>
+</div>
+<div class="chips" id="frameLinkChip"></div>
+<p class="sect-t">② 商品信息</p>
+<div class="field"><label id="frameProdImg" tabindex="0" role="button">商品素材 (图 视 音) <span style="color:var(--red)">*</span></label>
+<label class="drop" for="frameProdImg"><span class="drop-title">点击上传商品素材（可多选）</span><br><span class="drop-sub">产品图 3–5 张最好：1 张不够模型理解外观，超过 5 张容易理解混乱</span></label>
+<div class="chips" id="frameProdImgChips"></div><div class="dur-line" id="frameProdImgNote"></div></div>
+<div class="field"><label for="frameProdName">商品名称 (尽量堆叠关键词) <span style="color:var(--red)">*</span></label><input class="input" id="frameProdName" placeholder="例如：大容量通勤托特女包 通勤上课装电脑 防泼水面料"><small>不要只写「女包」：卖点 + 使用场景都堆进商品名，模型才知道这是什么、卖给谁。</small></div>
+<div class="grid2">
+<div class="field"><label for="frameProdInfo">商品信息 (选填)</label><textarea class="input" id="frameProdInfo" style="min-height:58px" placeholder="卖点、价格、优惠、特殊要求都写这里，例如：能装 14 寸电脑、轻便不勒肩；¥129 限时 8 折；不要出现品牌 logo"></textarea></div>
+<div class="field" id="framePersonField"><label id="framePersonImg" tabindex="0" role="button">人物设定图 (选填)</label>
+<label class="drop" for="framePersonImg"><span class="drop-title">点击上传人物设定图</span><br><span class="drop-sub">出镜人物按这张图来；不传则按对标视频人物气质自动匹配</span></label>
+<div class="chips" id="framePersonImgChip"></div></div>
+</div>
+<p class="sect-t">③ 视频配置</p>
+<div class="grid2">
+<div class="field"><label for="frameCountry">目标国家</label><select class="input" id="frameCountry"><option>中国</option><option>美国</option><option>印度尼西亚</option><option>英国</option><option>越南</option><option>泰国</option><option>马来西亚</option><option>菲律宾</option><option>西班牙</option><option>墨西哥</option><option>德国</option><option>法国</option><option>意大利</option><option>巴西</option><option>日本</option><option>新加坡</option><option>奥地利</option><option>比利时</option><option>荷兰</option><option>波兰</option><option>葡萄牙</option></select><small>决定场景本土化和出镜人物人种。</small></div>
+<div class="field"><label for="frameLang">视频语言</label><select class="input" id="frameLang"><option>普通话</option><option>东北话</option><option>四川话</option><option>河南话</option><option>山东话</option><option>上海话</option><option>粤语</option><option>客家话</option><option>湖南话</option><option>江西话</option><option>英语</option><option>日语</option><option>马来语</option><option>泰语</option><option>越南语</option><option>印尼语</option><option>西班牙语</option><option>德语</option><option>葡萄牙语</option><option>意大利语</option><option>法语</option><option>俄语</option><option>韩语</option><option>哈萨克语</option></select><small>决定对白语言。</small></div>
+<div class="field"><label for="frameDurInput">时长 (随对标)</label><input class="input" id="frameDurInput" type="number" min="1" step="0.1" placeholder="上传后自动读入，也可手动填" disabled><small id="frameDurNote">上传后自动读入并锁定，没读到时长时可手动填；读到时长后，生成模型会按时长自动匹配。</small></div>
+<div class="field"><label>生成时长</label><div class="swap-target" id="frameDurFollow">跟随对标视频（还没读到时长）</div></div>
+</div>
+<div class="field">
+<label>生成模型 <span style="color:var(--muted);font-weight:400">(按对标时长自动匹配，可点开改选)</span></label>
+<div id="frameModelFit" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"><span style="font-size:12.5px;color:var(--muted)">先读到对标视频时长</span></div>
+<button type="button" class="line-field model-field" data-model-field="frame" id="frameModelField"></button>
+<div class="port-line" id="framePortLine"></div>
+</div>
+<div class="grid2">
+<div class="field"><label>画面比例</label><div class="seg" id="frameRatioSeg"><button type="button" data-frame-ratio="9:16" class="active">9:16 竖屏</button><button type="button" data-frame-ratio="16:9">16:9 横屏</button></div></div>
+<div class="field"><label for="frameResSel">分辨率</label><select class="input" id="frameResSel" data-res-for="frame"><option>480P</option><option selected>720P</option><option>768P</option><option>1080P</option></select><small id="frameResNote"></small></div>
+<div class="field"><label for="frameCount">数量</label><input class="input" id="frameCount" type="number" min="1" max="50" step="1" value="1"><small>默认 1 条，最多 50 条；每条都是模型重新构建，场景 / 人物 / 对白都不同，不判重。</small></div>
+</div>
+<div class="fee-box" id="frameFeeBox"></div>
+<button class="btn blue big" type="button" id="frameSubmitBtn" disabled>提交生成</button>
+<p class="cloud-note">提交后在本机开始生成（先按框架拆解镜头结构，再逐段生成），关闭窗口后仍在托盘后台继续生成（点托盘图标可重新打开），只有电脑关机/断电才会停，重启客户端后自动断点续跑；成片保存到你选的文件夹。生成失败不扣费。</p>
+
+
+</div>
+<div class="r11-side">
+<div class="r11-card"><h3 style="margin-bottom:9px">视频预览</h3><div id="framePreviewBox"><div class="r11-preview-ph"><b>还没有选中任务</b>在下方任务列表里点一张卡片，这里会播放它的对标视频；成片由桌面客户端生成。</div></div></div>
+<div class="r11-card"><h3>我的框架复刻任务</h3><div id="frameTaskList" style="margin-top:11px"></div><p class="wall-end task-list-end">—— 到底啦 ——</p><div class="empty" id="frameTaskEmpty" style="padding:16px 8px"><b>还没有框架复刻任务</b>左侧填好后点「提交复刻」，任务会出现在这里。</div></div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 画质提升 ============ -->
+<section class="panel hidden" id="enhPanel" aria-labelledby="enhTitle">
+<div class="panel-h"><div><h2 id="enhTitle">画质提升</h2><p>批量上传视频，一键提升画质至 1080P</p></div></div>
+<div class="panel-b">
+<div class="r11-grid">
+<div>
+<label class="drop" id="enhInput" tabindex="0" role="button">
+<span class="drop-title">点击或拖拽文件到这里</span><br>
+<span class="drop-sub">添加视频 · 支持批量 · 单个 ≤128MB · ≤300 秒 · 一次最多 10 个 · MP4 / MOV</span>
+
+</label>
+<div class="enh-sel-head"><span id="enhSelCount">已选文件 (0/10)</span><button class="btn small" type="button" id="enhClearBtn" disabled>清空列表</button></div>
+<div id="enhList" style="margin-top:12px"></div>
+<div class="empty" id="enhEmpty" style="padding:16px 8px"><b>暂无待处理视频</b>上传后这里会逐个列出文件，并标出超限的。</div>
+<div class="grid2" style="margin-top:6px">
+<div class="field"><label>默认目标分辨率（只对之后新上传的视频生效）</label><div class="seg" id="enhResSeg"><button type="button" data-enh-res="720P">720P</button><button type="button" data-enh-res="1080P" class="active">1080P</button></div><small style="color:var(--muted);font-size:12px;display:block;margin-top:5px">这里只决定之后新上传的视频默认提到哪一档；已经在上方列表里的视频不会跟着变，要改它们请改每行自己的「目标分辨率」下拉——提交时每条都按它自己那行的选择走。90% 的短视频都在 720P / 1080P 这个范围，够用。</small></div>
+<div class="field"><label for="enhFps">默认帧率（默认 30，24–60 都行，每个视频可单独改）</label><input class="input" id="enhFps" type="number" min="24" max="60" step="1" value="30"></div>
+</div>
+<div class="field"><label>提升方式</label><div class="seg" id="enhModeSeg"><button type="button" data-enh-mode="ai" class="active">本地AI超分 · 免费 · 需独显</button><button type="button" data-enh-mode="fast">快速放大 · 免费</button></div><small style="color:var(--muted);font-size:12px;display:block;margin-top:5px">AI超分是生成式增强，非无损还原，耗时较长（Real-ESRGAN 逐帧处理，30秒片约几分钟，看显卡）；没独显选快速放大。</small></div>
+<div class="fee-box" id="enhFeeBox"></div>
+<div class="toolbar">
+<button class="btn blue" type="button" id="enhSubmitBtn" style="min-height:48px;padding:11px 20px" disabled>提交任务</button>
+<button class="btn" type="button" id="enhBatchDlBtn">批量下载</button>
+<button class="btn danger" type="button" id="enhBatchDelBtn">批量删除</button>
+</div>
+<p class="cloud-note">提交后在本机用 ffmpeg 提升（重编码到目标分辨率与帧率），关闭窗口后仍在托盘后台继续生成（点托盘图标可重新打开），只有电脑关机/断电才会停，重启客户端后自动断点续跑；提升后的成片保存到你选的文件夹。</p>
+</div>
+<div class="r11-side">
+<div class="r11-card"><h3 style="margin-bottom:9px">视频预览</h3><div id="enhPreviewBox"><div class="r11-preview-ph"><b>还没有选中任务</b>在下方任务列表里点一张卡片，这里会显示任务信息；提升后的成片由桌面客户端保存。</div></div></div>
+<div class="r11-card"><h3>我的画质提升任务</h3><div id="enhTaskList" style="margin-top:11px"></div><p class="wall-end task-list-end">—— 到底啦 ——</p><div class="empty" id="enhTaskEmpty" style="padding:16px 8px"><b>还没有画质提升任务</b>左侧上传视频后点「提交任务」。</div></div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 视频编辑（2026-12-24 同步原站改版，客户端真线路） ============ -->
+<section class="panel hidden" id="editPanel" aria-labelledby="editTitle">
+<div class="panel-h"><div><h2 id="editTitle">视频编辑</h2><p>AI 片段级精准视频编辑：替换商品、角色与场景，修改或翻译对白字幕，未要求修改区域保持不变</p></div></div>
+<div class="panel-b"><div class="r11-grid"><div>
+<div class="field"><label>生成线路（必选）</label><select class="input" id="editLine"><option value="cangyuan-omni">线路一 · 沧元 omni ¥1.00/15秒段 720P</option><option value="cangyuan-muse2" selected>线路二 · 沧元 Muse Video 2.0 ¥0.06/秒 720P</option><option value="cangyuan-mini">线路四 · 沧元 Mini ¥2.90/约15秒段 720P</option><option value="liangzi-happywan">线路六 · 86318 HappyWan ¥3.25/40秒段 480P</option></select></div>
+<label class="drop" id="editVidDrop" tabindex="0" role="button"><span class="drop-title">添加视频（对标视频，必填）</span><br><span class="drop-sub">5–300 秒 · 支持人脸 · 长视频按模型单段上限自动分段拼接</span></label>
+<div class="chips" id="editVidChip"></div>
+<label class="drop" id="editImgDrop" tabindex="0" role="button" style="margin-top:12px"><span class="drop-title">添加编辑素材图（可选，最多 9 张）</span><br><span class="drop-sub">商品 / 角色 / 场景替换图</span></label>
+<div class="chips" id="editImgChips"></div>
+<div class="field" style="margin-top:12px"><label for="editPrompt">提示词（可手动修改，输入 @ 挂载素材）</label><textarea class="input" id="editPrompt" rows="5">严格编辑@视频1，完全保留@视频1未要求修改区域的画面细节、角色动作/运镜路径/镜头角度/卡点节奏不变。</textarea></div>
+<div class="fee-box"><div class="fee-row"><span>费用</span><b id="editFeeText">上传视频后按线路单价计算</b></div></div>
+<button class="btn blue big" type="button" id="editSubmitBtn">提交编辑</button>
+<p class="cloud-note">提交后带参考视频真生成，任务进「视频管理」；成片为重新生成结果，非逐帧原片修改。</p>
+</div><div class="r11-side"><div class="r11-card"><h3>说明</h3><p class="demo-note">逐帧时间轴框选、商品/角色/场景替换、对白与字幕精修。在提示词里写清改哪一段、换成什么；没写的部分按保持不变处理。</p></div></div></div></div>
+</section>
+<!-- ============ 视频延长（2026-12-24 同步原站三步页，客户端真线路） ============ -->
+<section class="panel hidden" id="extendPanel" aria-labelledby="extendTitle">
+<div class="panel-h"><div><h2 id="extendTitle">AI 视频延长</h2><p>上传 5–180 秒原视频，自然承接原片人物、场景与音色，延续后续剧情</p></div></div>
+<div class="panel-b"><div class="r11-grid"><div>
+<div class="field"><label>1 / 上传原视频*</label>
+<label class="drop" id="extVidDrop" tabindex="0" role="button"><span class="drop-title">添加视频</span><br><span class="drop-sub">限 5–180 秒，150MB 内，最多 1 个文件</span></label>
+<div class="chips" id="extVidChip"></div></div>
+<div class="field"><label for="extIdea">2 / 续写想法*</label><textarea class="input" id="extIdea" maxlength="4500" rows="5" placeholder="用大白话说出你想在原视频后面怎么继续拍，例如：主角接过产品打开试用，镜头推近特写展示材质细节，最后微笑对镜头自然推荐收尾..."></textarea><div class="char-count" id="extIdeaCount">0 / 4500</div></div>
+<label class="drop" id="extImgDrop" tabindex="0" role="button"><span class="drop-title">附加参考素材（选填，最多 9 图）</span></label>
+<div class="chips" id="extImgChips"></div>
+<div class="field" style="margin-top:12px"><label>3 / 延长参数</label>
+<select class="input" id="extLine"><option value="cangyuan-muse2" selected>沧元 Muse Video 2.0 ¥0.06/秒 720P</option><option value="cangyuan-omni">沧元 omni ¥1.00/15秒段 720P</option><option value="liangzi-happywan">86318 HappyWan ¥3.25/40秒段 480P</option></select>
+<label style="margin-top:10px;display:block">延长时长 <b id="extDurVal">40s</b>（支持延长 5–160s，按模型单段上限自动分段拼接）</label>
+<input type="range" id="extDur" min="5" max="160" step="1" value="40" style="width:100%"></div>
+<div class="fee-box"><div class="fee-row"><span>费用</span><b id="extFeeText"></b></div></div>
+<button class="btn blue big" type="button" id="extSubmitBtn">提交延长</button>
+<p class="cloud-note">延长段带原视频作参考重新生成后拼接；画质按所选线路实际输出，不冒充原片画质。</p>
+</div><div class="r11-side"><div class="r11-card"><h3>3 步完成原片自然延长</h3><p class="demo-note">1 上传原视频 → 2 输入延长内容 → 3 调整参数提交。</p></div></div></div></div>
+</section>
+<!-- ============ 视频反推 ============ -->
+<section class="panel hidden" id="revPanel" aria-labelledby="revTitle">
+<div class="panel-h"><div><h2 id="revTitle">视频反推</h2><p>爆款视频拆解 / AI 逐帧全参考视觉分析引擎，精准拆解爆款视频的结构与卖点</p></div></div>
+<div class="panel-b">
+<div class="r11-grid">
+<div>
+<label class="drop" id="revInput" tabindex="0" role="button">
+<span class="drop-title">点击上传要反推的视频</span><br>
+<span class="drop-sub">单个 ≤150MB · ≤180 秒 · MP4 / MOV · 本地增强反推最多60镜，超限请切段</span>
+
+</label>
+<div class="chips" id="revChip"></div>
+<div class="dur-line" id="revWarn" style="color:var(--red)"></div>
+<div class="field" style="margin-top:12px">
+<label for="revLinkInput">或粘贴抖音链接解析</label>
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<input class="input" id="revLinkInput" placeholder="https://www.douyin.com/video/……" style="flex:1;min-width:200px">
+<button class="btn blue" type="button" id="revParseBtn" style="min-height:42px">解析</button>
+</div>
+<small>解析后自动下载原视频并读入时长（最大 150MB，≤180 秒；超过180秒请先切段再反推）。</small>
+</div>
+<div class="field" style="margin-top:12px">
+<label>商品带入</label>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><div class="cseg" id="revProdSeg"><button type="button" data-rev-prod="off" class="active">不带入</button><button type="button" data-rev-prod="on">开启</button></div><button class="btn blue small" type="button" id="revProdUploadBtn" style="min-height:38px">上传商品图</button></div>
+<small>开启后可上传商品素材，结合新商品生成反推提示词——拆别人的框架、换上自己的产品就靠它。</small>
+</div>
+<div id="revProdBlock" class="hidden">
+<div class="field"><label id="revProdImg" tabindex="0" role="button">商品素材 (限 9 张，360-6000px，≤5MB)</label>
+<label class="drop" id="revProdDrop" tabindex="0" role="button"><span class="drop-title">点击上传商品素材（可多选）</span><br><span class="drop-sub">产品图 + 场景图搭配最好</span></label>
+<div class="chips" id="revProdImgChips"></div></div>
+<div class="field"><label for="revProdName">商品名称 (尽量堆叠关键词) <span style="color:var(--red)">*</span></label><input class="input" id="revProdName" placeholder="例如：大容量通勤托特女包 通勤上课装电脑 防泼水面料"></div>
+<div class="field"><label for="revProdInfo">商品信息 (选填)</label><input class="input" id="revProdInfo" placeholder="卖点、价格、优惠都写这里"></div>
+<div class="grid2">
+<div class="field"><label for="revCountry">目标国家</label><select class="input" id="revCountry"><option>中国</option><option>美国</option><option>印度尼西亚</option><option>英国</option><option>越南</option><option>泰国</option><option>马来西亚</option><option>菲律宾</option><option>西班牙</option><option>墨西哥</option><option>德国</option><option>法国</option><option>意大利</option><option>巴西</option><option>日本</option><option>新加坡</option><option>奥地利</option><option>比利时</option><option>荷兰</option><option>波兰</option><option>葡萄牙</option></select></div>
+<div class="field"><label for="revLang">视频语言</label><select class="input" id="revLang"><option>普通话</option><option>东北话</option><option>四川话</option><option>河南话</option><option>山东话</option><option>上海话</option><option>粤语</option><option>客家话</option><option>湖南话</option><option>江西话</option><option>英语</option><option>日语</option><option>马来语</option><option>泰语</option><option>越南语</option><option>印尼语</option><option>西班牙语</option><option>德语</option><option>葡萄牙语</option><option>意大利语</option><option>法语</option><option>俄语</option><option>韩语</option><option>哈萨克语</option></select></div>
+</div>
+</div>
+<div class="toolbar" style="margin:12px 0">
+<button class="btn blue" type="button" id="revStartBtn" style="min-height:48px;padding:11px 20px" disabled>开始反推（预计费用：本机抽帧 ¥0.00；有声且已登录 key 时 ASR 约 ¥0.10/分钟 + 整视频视觉约 ¥0.02+时长×¥0.007/秒（15秒约¥0.13、封顶¥0.30））</button>
+<span style="font-size:12.5px;color:var(--muted)">反推在本机本地增强执行（≤180秒、≤150MB、最多60镜）：先读视频信息、切镜抽帧，结果回填到下方四块内容，不编造结果；超过180秒/150MB请先切段。费用：本机抽帧 ¥0.00，有声且已登录 key 时 ASR 约 ¥0.10/分钟 + 整视频视觉约 ¥0.02+时长×¥0.007/秒（15秒约¥0.13、封顶¥0.30），以账单为准。对白字幕：有声视频且已登录 API key 时自动语音转写；无声或未登录时请自行填写。商品带入默认关闭，开启才带商品图。</span>
+</div>
+<div class="rev-area" id="revResult">
+<div class="field"><label for="revPrompt">提示词（可用于大模型生成，可改 · 输入 @ 可挂载素材）</label><textarea class="input" id="revPrompt" placeholder="客户端反推完成后回填到这里；也可以先把已有的反推提示词粘贴进来，改完直接重新生成。"></textarea>
+<div class="toolbar" style="margin-top:8px"><button class="btn small" type="button" id="revCopyBtn">复制</button></div></div>
+<div class="field"><label for="revStruct">内容架构（叙事节奏与营销主旨）</label><textarea class="input" id="revStruct" placeholder="客户端回填：钩子 → 展示 → 卖点 → 引导 的结构拆解会出现在这里。"></textarea></div>
+<div class="field"><label for="revShots">分镜语言（详细的镜头动作描述）</label><textarea class="input" id="revShots" placeholder="客户端回填：分镜 1 / 2 / 3 …… 每镜的景别、运镜、人物动作会出现在这里。"></textarea></div>
+<div class="field"><label for="revLines">对白字幕（精确时间轴对应的台词）</label><textarea class="input" id="revLines" placeholder="有声且已登录 key 时自动转写；否则请自行填写，可按时间轴写，如 00:00&quot;台词内容&quot;。"></textarea></div>
+<div class="field"><label>分镜帧缩略图（本机抽帧实拍画面）</label><div class="rev-frames" id="revFrames"><span style="font-size:12.5px;color:var(--muted)">反推完成后，这里会按分镜顺序显示本机抽帧的画面缩略图。</span></div></div>
+</div>
+<div class="field">
+<label>重新生成用哪个模型</label>
+<button type="button" class="line-field model-field" data-model-field="rev" id="revModelField"></button>
+<div class="port-line" id="revPortLine"></div>
+</div>
+<button class="btn blue big" type="button" id="revRegenBtn">用反推结果重新生成</button>
+<p class="cloud-note">重新生成会按上方提示词在本机提交一条「视频生成」任务，用所选模型对应平台的 key 调用（沧元/漫小白/zzai 各读各的分组 key）。</p>
+</div>
+<div class="r11-side">
+<div class="r11-card"><h3 style="margin-bottom:9px">视频预览</h3><div id="revPreviewBox"><div class="r11-preview-ph"><b>还没有选中任务</b>在下方任务列表里点一张卡片，这里会显示任务信息。</div></div></div>
+<div class="r11-card"><h3>我的反推任务</h3><div id="revTaskList" style="margin-top:11px"></div><p class="wall-end task-list-end">—— 到底啦 ——</p><div class="empty" id="revTaskEmpty" style="padding:16px 8px"><b>还没有反推任务</b>左侧上传视频后点「开始反推」。</div></div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 角色替换（2026-12-14 同步原站 person_replace 新页） ============ -->
+<section class="panel hidden" id="swapPanel" aria-labelledby="swapTitle">
+<div class="panel-h"><div><h2 id="swapTitle">AI无缝替换视频人物<span class="badge b-run" style="margin-left:8px;vertical-align:2px">AI驱动</span></h2><p>精准保留原视频场景、声音、动作、表情与光影，一键重塑视频主角</p></div></div>
+<div class="panel-b">
+<div class="r11-grid">
+<div>
+<div style="margin-bottom:14px">
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<input class="input" id="swapLinkInput" placeholder="粘贴抖音视频链接或分享口令" aria-label="粘贴抖音视频链接或分享口令" style="flex:1;min-width:200px">
+<button class="btn blue" type="button" id="swapParseBtn" style="min-height:42px">解析</button>
+</div>
+<div class="chips" id="swapLinkChip"></div>
+</div>
+<p class="sect-t" style="margin-top:0;padding-top:0;border-top:0">原视频</p>
+<label class="drop" id="swapVidDrop" tabindex="0" role="button"><span class="drop-title">点击或拖拽上传原视频</span><br><span class="drop-sub">最大 150MB，时长 5-300秒（15秒一段分段拼接），最多 1 个文件</span></label>
+<div id="swapVidInfo"></div>
+<div class="up-err" id="swapVidErr"></div>
+<p class="sect-t">人物图片</p>
+<label class="drop" id="swapImgDrop" tabindex="0" role="button"><span class="drop-title">点击上传人物图片（可多选）</span><br><span class="drop-sub">最多9张，支持 jpg,jpeg,png,webp，全部带入生成</span></label>
+<div id="swapImgInfo"></div>
+<div class="up-err" id="swapImgErr"></div>
+<p class="sect-t">替换线路</p>
+<div class="field"><label for="swapLine">线路</label><select class="input" id="swapLine"><option value="zzai-charswap" selected>zzai 角色替换极速版 ¥0.03/秒 · 只换人不换产品</option><option value="cangyuan-omni">沧元 omni ¥1.00/15秒段 · 可换人换产品</option></select><small>极速版只带 1 张人物图，保留动作/镜头/音轨；要换产品选 omni。</small></div>
+<p class="sect-t">替换指令</p>
+<textarea class="input" id="swapPrompt" maxlength="500" style="min-height:76px">仅替换视频中的主体人物，严格保持原视频的动作姿态、表情、光线和背景环境完全不变</textarea>
+<div class="char-count" id="swapPromptCount">39/500</div>
+<p class="sect-t">输出参数</p>
+<div class="grid2">
+<div class="field"><label for="swapRes">分辨率</label><select class="input" id="swapRes"><option selected>720P</option></select><small>按线路实际输出：极速版 576×1024（768P 档），沧元 omni 720P；此项不可改。</small></div>
+<div class="field"><label for="swapRatio">画面比例</label><select class="input" id="swapRatio"><option selected>9:16</option><option>16:9</option></select></div>
+</div>
+<div class="fee-box"><div class="fee-row"><span>费用</span><b id="swapFeeText">zzai 角色替换极速版 ¥0.03/秒（15秒 ¥0.45、30秒两段 ¥0.90；只换人不换产品）</b></div><div class="fee-note">15秒一段分段拼接，长视频自动分段；极速版需 zzai key，omni 需沧元传统 VIDEO 分组 key + zzai key 上传素材。真人脸素材可能被审核拦截，失败是否扣费以平台后台为准。</div></div>
+<button class="btn blue big" type="button" id="swapSubmitBtn" disabled>提交任务</button>
+<p class="cloud-note">提交后直接在本机调用所选线路生成，任务出现在右侧列表和「视频管理」里；成片保存到你选的文件夹。</p>
+</div>
+<div class="r11-side">
+<div class="r11-card demo-card" data-demo="swap"><h3>演示视频</h3><div class="demo-grid"><div><p class="demo-lab">原视频</p><video class="demo-vid" src="assets/demo/role-before.mp4" poster="assets/demo/role-before.jpg" controls muted loop playsinline preload="metadata" aria-label="演示：原视频"></video></div><div><p class="demo-lab">替换后</p><video class="demo-vid" src="assets/demo/role-after.mp4" poster="assets/demo/role-after.jpg" controls muted loop playsinline preload="metadata" aria-label="演示：替换后"></video></div></div><button class="btn small demo-sync" type="button">▶ 两格同步播放</button><p class="demo-note">演示对照：左为原视频，右为替换后，动作、镜头节奏保留。默认静音，点视频控制栏可开声音、暂停、全屏。</p></div>
+<div class="r11-card"><h3>我的角色替换任务</h3><div id="swapTaskList" style="margin-top:11px"></div><p class="wall-end task-list-end">—— 到底啦 ——</p><div class="empty" id="swapTaskEmpty" style="pa
