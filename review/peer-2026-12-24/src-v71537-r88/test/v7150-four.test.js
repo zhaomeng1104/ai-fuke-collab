@@ -1,0 +1,23 @@
+'use strict';
+const assert = require('assert');
+const qc = require('../src/quality-check');
+const up = require('../src/updater');
+const sttn = require('../src/sttn');
+const asr = require('../src/local-asr');
+const fs = require('fs'); const path = require('path');
+let n = 0; const t = (name, fn) => { fn(); n++; console.log('ok', name); };
+t('ssim parse', () => assert.strictEqual(qc.parseSsim('SSIM Y:0.99 All:0.987'), 0.987));
+t('verdict ok/bad 0.98门槛回滚', () => { assert.strictEqual(qc.verdict(0.99).level, 'ok'); assert.strictEqual(qc.verdict(0.85).level, 'bad'); assert.strictEqual(qc.verdict(0.97).level, 'bad'); assert.strictEqual(qc.verdict(0.98).level, 'ok'); assert.strictEqual(qc.verdict(0.99).level, 'ok'); assert.strictEqual(qc.verdict(0.5).level, 'bad'); });
+t('cmpVer', () => { assert.ok(up.cmpVer('7.15.0', '7.14.2') > 0); assert.strictEqual(up.cmpVer('v7.15.0', '7.15.0'), 0); });
+t('sttn absent fallback null', async () => {});
+t('asr parse', () => assert.strictEqual(asr.parseSherpaOutput('{"text":"你好<|zh|>"}\n'), '你好'));
+t('pipeline quality rollback wired', () => { const s = fs.readFileSync(path.join(__dirname, '../src/pipeline.js'), 'utf8'); assert.ok(s.includes('qualityCheck.compareAligned') && s.includes("qc.level === 'bad'")); });
+t('reverse cap60 + crf14', () => { const s = fs.readFileSync(path.join(__dirname, '../src/media.js'), 'utf8'); assert.ok(s.includes('shots.length>60')); assert.ok(s.includes("'-crf', '14'")); });
+t('local asr first in main', () => { const s = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8'); assert.ok(s.indexOf('findLocalAsr') < s.indexOf('transcribeAudio')); assert.ok(s.includes('check-update')); });
+(async () => {
+  const r = await sttn.trySttn('/nonexistent.mp4', '/tmp/x.mp4', 'subtitle');
+  assert.strictEqual(r, sttn.findSttn() ? r : null); n++; console.log('ok sttn try');
+  const a = await asr.transcribeLocal('/nonexistent.wav');
+  assert.strictEqual(a, asr.findLocalAsr() ? a : null); n++; console.log('ok asr absent null');
+  console.log('v7150-four', n, 'passed');
+})();

@@ -1,0 +1,12 @@
+const assert=require('assert'); const fs=require('fs'); const os=require('os'); const path=require('path');
+const g=require('../src/startup-guard');
+let n=0; const t=(name,fn)=>{fn();n++;console.log('ok',name)};
+t('settings类型损坏回落',()=>{assert.deepStrictEqual(g.sanitizeSettings([]),{});assert.deepStrictEqual(g.sanitizeSettings('x'),{});assert.deepStrictEqual(g.sanitizeSettings(null),{});assert.deepStrictEqual(g.sanitizeSettings({a:1}),{a:1})});
+t('tasks坏条目丢弃',()=>{const r=g.sanitizeTasks([{id:1},null,'x',42,{id:2}]);assert.strictEqual(r.tasks.length,2);assert.strictEqual(r.dropped,3);assert.deepStrictEqual(g.sanitizeTasks({}).tasks,[])});
+t('GPU禁用判定',()=>{assert.ok(g.shouldDisableGpu(['--disable-gpu'],false));assert.ok(g.shouldDisableGpu([],true));assert.ok(!g.shouldDisableGpu([],false))});
+t('GPU崩溃只降级不重启',()=>{assert.strictEqual(g.gpuCrashAction({type:'GPU',reason:'crashed'},[],false),'degrade');assert.strictEqual(g.gpuCrashAction({type:'GPU',reason:'crashed'},[],true),'degrade');assert.ok(!g.shouldRelaunchForGpu({type:'GPU',reason:'crashed'},[],false));assert.ok(!g.shouldRelaunchForGpu({type:'GPU',reason:'crashed'},['--gpu-fallback'],true));assert.strictEqual(g.gpuCrashAction({type:'GPU',reason:'clean-exit'},[],false),'ignore');assert.strictEqual(g.gpuCrashAction({type:'Utility',reason:'crashed'},[],false),'ignore')});
+t('启动日志可写',()=>{const d=fs.mkdtempSync(path.join(os.tmpdir(),'startup-'));assert.ok(g.appendStartupLog(d,'hello'));assert.ok(fs.readFileSync(path.join(d,'startup.log'),'utf8').includes('hello'))});
+t('main接线',()=>{const m=fs.readFileSync(path.join(__dirname,'../src/main.js'),'utf8');
+  for(const k of ['requestSingleInstanceLock','second-instance','disableHardwareAcceleration','child-process-gone','ready-to-show','render-process-gone','startup.log','!isQuitting && tray']) assert.ok(m.includes(k),'缺 '+k);});
+t('store接线',()=>{const m=fs.readFileSync(path.join(__dirname,'../src/store.js'),'utf8');assert.ok(m.includes('sanitizeSettings'));assert.ok(m.includes('sanitizeTasks'))});
+console.log(n+' passed');

@@ -1,0 +1,25 @@
+'use strict';
+const assert=require('assert');const fs=require('fs');const path=require('path');
+const g=require('../src/startup-guard');let n=0;const ok=(c,m)=>{assert.ok(c,m);n++;};
+const names=g.SOFTWARE_RENDER_SWITCHES.map(s=>s[0]);
+ok(!names.includes('disable-gpu-process-crash-limit'),'crash-limit removed: was infinite restart 1652');
+ok(!names.includes('disable-software-rasterizer'),'software-rasterizer restored: removal caused white screen');
+ok(names.includes('disable-gpu-sandbox'),'gpu sandbox off for LPAC/Job handshake');
+ok(names.includes('disable-gpu')&&names.includes('disable-gpu-compositing'),'software compositing');
+const feat=g.SOFTWARE_RENDER_SWITCHES.find(s=>s[0]==='disable-features');
+ok(feat&&!feat[1].includes('UseSkiaRenderer'),'SkiaRenderer not disabled (presentation)');
+ok(g.gpuCrashLogAction(1)==='log'&&g.gpuCrashLogAction(3)==='log','first3 log');
+ok(g.gpuCrashLogAction(4)==='silent'&&g.gpuCrashLogAction(1652)==='silent','throttled');
+ok(g.gpuCrashLogAction(100)==='summary'&&g.gpuCrashLogAction(1600)==='summary','summary per100');
+// simulate 1652 crashes: log writes bounded
+let logs=0;for(let i=1;i<=1652;i++)if(g.gpuCrashLogAction(i)!=='silent')logs++;
+ok(logs===3+16,'1652 crashes -> 19 log lines, got '+logs);
+const main=fs.readFileSync(path.join(__dirname,'..','src/main.js'),'utf8');
+ok(main.includes('sandbox: !softwareRender'),'renderer sandbox off in software mode');
+ok(main.includes('contextIsolation: true'),'contextIsolation retained');
+ok(main.includes('gpuCrashLogAction'),'throttle wired');
+ok((main.match(/app\.relaunch/g)||[]).length===1,'relaunch only fallback');
+const pkg=JSON.parse(fs.readFileSync(path.join(__dirname,'..','package.json'),'utf8'));
+ok(pkg.version==='7.15.19'&&main.includes("APP_VERSION = '7.15.19'"),'version 7.15.19');
+ok(pkg.devDependencies.electron==='37.10.3','electron pinned');
+console.log('v71518-white-screen: '+n+' assertions passed');
