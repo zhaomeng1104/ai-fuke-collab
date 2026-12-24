@@ -1,0 +1,8 @@
+{
+  "author": "AI 批量复刻",
+  "dependencies": {},
+  "description": "AI 批量复刻 — MiniMax-H3 短视频复刻桌面客户端（zzai.app 渠道，按短视频复刻 skill 流程，逐段生成 + QC + 装配）",
+  "main": "src/main.js",
+  "name": "ai-fuke",
+  "version": "7.15.37"
+}
