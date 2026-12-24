@@ -1,0 +1,10 @@
+'use strict';
+const assert = require('assert');
+const m = require('../src/models');
+assert.strictEqual(m.LINE_CONFIG.reverse.maxSeconds, 180);
+assert.strictEqual(m.LINE_CONFIG.watermarkSubtitle.maxSeconds, 3600);
+assert.strictEqual(m.LINE_CONFIG.templates.total, 131);
+assert.strictEqual(m.LINE_CONFIG.templates.categories, 20);
+assert.strictEqual(m.quoteOmni(30).cost, 2);
+assert.strictEqual(m.quoteOmni(31).cost, 3);
+console.log('v71522-config: 6 pass');
