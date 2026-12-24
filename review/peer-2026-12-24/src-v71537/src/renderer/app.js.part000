@@ -1,0 +1,1069 @@
+/* AI 批量复刻 — 桌面客户端渲染进程
+ * 布局同步网页版 2026-12-14~17：超级编导首页、角色替换/去水印/去字幕、
+ * 131 条模板；生成线路同步主力模型：沧元 omni/Mini、漫小白 Mini/Kling、
+ * 沧元 Muse Video 2.0 ¥1.80/30秒直出主力，并保留 zzai 与旧沧元线（旧 Muse 线已下线）。沧元/漫小白按分组分别保存 key。
+ * zzai 线路费用走 /estimate；外部主力线按段价/秒价本地精确计算。
+ * 去水印/去字幕为本机逐帧检测+补画，不用模糊遮盖，也不保证复杂画面无痕。
+ */
+(function () {
+  'use strict';
+  /* ================= 状态 ================= */
+  var tasks = [];
+  var settings = {};
+  var MODELS = []; // 主进程下发的 zzai + 沧元 + 漫小白模型
+  var view = 'home';
+  var userNavigated = false; // 启动期用户已点过侧栏导航：init 末尾不再强行跳回首页
+  var selected = {};
+  /* 平台总余额状态（v7.13.9）：三家各一份，balance 为人民币元或 null；
+     stale=刷新失败保留的上次成功数字（界面明示是上次的），invalid=令牌
+     失效或用户ID不对，note=失败真实原因。 */
+  var accountBalances = {
+    zzai: { balance: null, used: null, stale: false, invalid: false, note: '未填令牌' },
+    cangyuan: { balance: null, used: null, stale: false, invalid: false, note: '未填令牌' },
+    manxiaobai: { balance: null, used: null, stale: false, invalid: false, note: '未填令牌' }
+  };
+  var balanceLoading = false;
+  var balanceRefreshSeq = 0; // 保存/清除令牌时递增，丢弃在途的旧刷新结果
+
+  /* 各页的模型/分辨率/比例（默认值与网页版 modSel/modRes/modRatio 一致，
+     只是模型键换成客户端的 key）。N-T2（2026-12-09）：模板默认模型改成
+     MiniMax-std（minimax-h3-ow-r2v），与原站模板默认 MiniMax H3 稳定③对齐；
+     30/25 秒模板 MiniMax 不支持，打开详情时 openTplDetail 的 R-T4 过滤会
+     自动切到第一个适配的模型（Seedance 2.5），不用在这里特殊处理。 */
+  var modSel = { gen: 'cangyuan-muse2', // 与网页版一致：视频生成默认沧元 Muse Video 2.0 ¥0.06/秒
+     wall: 'manxiaobai-kling', prod: 'manxiaobai-kling', frame: 'cangyuan-omni', rev: 'seedance-2.5', sd: 'cangyuan-muse2' }; // 超级编导默认沧元 Muse Video 2.0（30秒直出主力）
+  var modRes = { gen: '720P', wall: '720P', prod: '720P', frame: '720P', rev: '720P', sd: '720P' };
+  var modRatio = { gen: '9:16', wall: '9:16', prod: '9:16', frame: '9:16', rev: '9:16', sd: '9:16' };
+  var modelCtx = 'gen';
+
+  var selectedModelKey = 'wan-3.0'; // 默认 Wan 3.0（1:1 复刻首选）
+
+  /* 超级编导 / 视频生成页素材（均为本机文件对象，带真实 path） */
+  var sdState = { mode: 'prod', lenMode: 'short', imgs: [], audio: null, person: null, scene: null };
+  var genRefs = []; // [{path,name}]
+
+  /* 模板页 */
+  var wallCat = '不限类目', tplWallCat = '不限类目';
+  var userTpls = []; // 本机发布的模板（存在内存里，随客户端保存到任务目录？不，本机只放内存——见发布模板说明）
+  var tdTplId = null, tdAct = null;
+  /* 模板收藏（localStorage 持久化，key ai-fuke-favs-v1，值 {tplId:true}） */
+  var favTpls = {};
+  try { favTpls = JSON.parse(localStorage.getItem('ai-fuke-favs-v1') || '{}') || {}; } catch (e) { favTpls = {}; }
+  function saveFavs() { try { localStorage.setItem('ai-fuke-favs-v1', JSON.stringify(favTpls)); } catch (e) {} }
+  /* 模板详情模型弹窗的时长过滤：打开详情时按模板时长只列能做的模型 */
+  var modelFilterDur = null;
+  /* 发布模板时上传的封面文件（无上传时按类目取默认图） */
+  var pubCoverFile = null;
+
+  /* 商品页 */
+  /* 商品生视频 · 自由结构创作（2026-12-18 同步原站改版，与网页版一致）：
+     一键套用配方（9 套）/ 自由搭配结构（60 种）共用已选结构（最多 12 个），
+     时长 5–30 秒滑杆。旧版 13 种视频类型下拉（PROD_STRUCTS）已去掉。 */
+  var PROD_RECIPES=[
+  {name:'经典痛点带货',structs:['痛点暴击开场','核心功能一键演示','使用前后直观对比','真诚口播行动号召']},
+  {name:'ASMR沉浸开箱',structs:['沉浸式ASMR开箱','核心材质微距特写','细节工艺放大解析','场景回归产品定格']},
+  {name:'硬核实测暴击',structs:['悬念提问钩子','同类产品横向PK','极端耐造耐用实测','痛点解决反差定格']},
+  {name:'欧美UGC真人种草',structs:['闺蜜好友种草对话','居家日常痛点还原','多场景一物多用','情绪价值幸福收尾']},
+  {name:'高燃视觉卡点',structs:['极简颜值特写暴击','360°外观全景展示','高燃节奏卡点混剪','场景回归产品定格']},
+  {name:'口碑反转种草',structs:['避坑反套路预警','无滤镜放大镜验货','家人室友抢着用剧情','清单式三大亮点复盘']},
+  {name:'外星人科普带货',structs:['宇宙飞船光速穿越','外星科学家登场介绍','地球人类家居痛点','外星黑科技产品亮相','地球vs外星文明对比','宇宙级种草号召收尾']},
+  {name:'古装短剧反转带货',structs:['古装客栈江湖开场','侠客/娘娘痛点登场','现代好物穿越亮相','古人惊叹试用反差','江湖口碑疯传剧情','古今同框种草收尾']},
+  {name:'神曲改编反差带货',structs:['Honey反差开嗓钩子','主歌情歌式魔性嗨唱','捂耳机陶醉搭档伴舞','捧品推近唱出核心卖点','红布转场土潮音响副歌','卡点闪切源头工厂背书','贴脸特写唱出质感与心情','红旗全景领唱与全员齐喊']}
+  ];
+  var PROD_STRUCT60=['痛点暴击开场','悬念提问钩子','沉浸式ASMR开箱','极简颜值特写暴击','避坑反套路预警','闺蜜好友种草对话','街头随机采访开场','价格反差锚点开场','名人同款背书开场','实验室权威数据开场','一秒变装/变脸转场','失败翻车喜剧开场','居家日常痛点还原','厨房手忙脚乱实录','通勤出门匆忙实录','带娃/养宠真实日常','换季收纳大作战','宿舍/租房小空间痛点','熬夜加班状态特写','户外出行场景痛点','旅行行李整理痛点','车内空间使用痛点','核心功能一键演示','核心材质微距特写','细节工艺放大解析','同类产品横向PK','极端耐造耐用实测','无滤镜放大镜验货','成分/原料可视化解析','使用步骤傻瓜教学','多场景一物多用','拆解内部结构展示','360°外观全景展示','防水防污实测演示','承重/容量极限实测','静音/降噪实测对比','续航/效率数据实测','智能感应功能演示','家人室友抢着用剧情','萌宠互动出镜带货','亲子温馨使用日常','情侣互相种草对话','同事办公室安利剧情','邻里口碑传播剧情','使用前后直观对比','痛点解决反差定格','高燃节奏卡点混剪','情绪价值幸福收尾','清单式三大亮点复盘','真诚口播行动号召','限时福利紧迫收尾','场景回归产品定格','用户好评弹幕刷屏','回购囤货展示收尾','送礼场景温馨收尾','四季通用场景收尾','品牌logo记忆收尾','评论区互动引导收尾','对比旧款升级收尾','全家福产品矩阵收尾'];
+  var PROD_MAX_STRUCT = 12;
+  var prodState = { mode: 'recipe', lenMode: 'short', recipe: 0, structs: PROD_RECIPES[0].structs.slice(), dur: 5, imgs: [], personImg: null, sceneImg: null };
+  var prodDraft = [];
+
+  /* 框架页 */
+  var frameState = { lenMode: 'short', video: null, videoName: '', duration: null, sizeMB: null, link: '', imgs: [], personImg: null, probing: false };
+
+  /* 1:1 页：开关默认值照原站 remake2.html（商品/角色/场景/音色保持不变，
+     字幕/水印 AI 去除，背景音乐保持不变）；生成数量固定 1（原站固定 1 条禁用，
+     R-04，2026-12-09）。 */
+  var r11 = { line: null, res: '720P', ratio: '9:16', count: 1, genMode: 'serial', video: null, videoName: '', sizeMB: null, duration: null, link: '', probing: false, set: { product: 'keep', person: 'keep', scene: 'keep', voice: 'keep', dialogue: 'keep', subtitle: 'remove', watermark: 'remove', bgm: 'keep' }, ups: { product: [], person: [], scene: [] }, dialogueNew: '' }; /* v7.10：商品/角色/场景图都是数组（多张），三类合计 ≤9 张配额 */
+  /* 探查序号：上传开始 +1，probe/兜底返回后只认当前序号，防止用户快速换
+     视频时旧的 probe 回来把 probing 误清、或把旧时长写到新视频上 */
+  var r11ProbeSeq = 0, frameProbeSeq = 0;
+  /* 模板详情演示视频是否加载失败（加载失败时只显示封面图，不再反复 play） */
+  var tdVideoFailed = false;
+  /* 演示视频控制栏自动隐藏的定时器 */
+  var tdCtlTimer = null;
+  var tempLine = 1;
+  /* 与网页版对齐（2026-12-18）：1:1 只留四条，编号/模型/价格与网页版一致。
+     线路一 omni、线路二 Muse Video 2.0、线路三 zzai Wan 3.0（效果最好、贵）、
+     线路四 沧元 Mini。漫小白 Mini/MiniMax/旧 HappyWan 不再进 1:1（模型注册表保留，
+     其他页/旧任务仍可用）。 */
+  /* 与网页版一致：弹窗顺序一、二、四、三（便宜线在前，Wan 贵线最后） */
+  var R11_LINE_ORDER = [1, 2, 6, 5, 4, 3];
+  var R11_LINES = { 1: { name: '线路一 · 沧元 omni', unitLabel: '¥1.00/15秒段（参考15秒一段，提交参数duration=10）', res: ['720P'], def: '720P', modelKey: 'cangyuan-omni' }, 2: { name: '线路二 · 沧元 Muse Video 2.0', unitLabel: '¥0.06/秒按时长计价（30秒 ¥1.80、31秒 ¥1.86）', res: ['720P'], def: '720P', modelKey: 'cangyuan-muse2' }, 3: { name: '线路三 · zzai Wan 3.0', res: ['480P', '720P', '1080P'], def: '720P', modelKey: 'wan-3.0' }, 4: { name: '线路四 · 沧元 Mini', unitLabel: '¥2.90/约15秒段', res: ['720P'], def: '720P', modelKey: 'cangyuan-mini' }, 5: { name: '线路五 · zzai 角色替换极速版', unitLabel: '¥0.03/秒 · 只换人不换产品', res: ['768P'], def: '768P', modelKey: 'zzai-charswap' }, 6: { name: '线路六 · 86318 HappyWan', unitLabel: '¥3.25/40秒段 · 480P长段直出', res: ['480P'], def: '480P', modelKey: 'liangzi-happywan' } };
+  /* 当前 1:1 线路跑的模型（线路 1–3 是 Wan 3.0，线路 4 是 MiniMax H3 稳定③）：
+     预估、提交、人物支持判断都按它走，不要再写死 'wan-3.0'。 */
+  function r11LineModelKey() { var L = R11_LINES[r11.line || 1]; return (L && L.modelKey) || 'wan-3.0'; }
+  function r11LineModel() { return getModel(r11LineModelKey()); }
+  /* v7.10 多图：商品/角色可多张上传（逐张删），三类合计 ≤9 张（原站 9图配额）。
+     实际带图上限按线路：沧元 HappyWan 参考图上限 50，9 张全带；其他线路
+     每段图片数组上限 9，还要带本段首帧/连续帧/场景锚点，替换图最多带
+     6 张，超出按 商品→角色→场景 顺序截取并提示（提示词编号只编实际带
+     的图，与流水线提交顺序一致）。 */
+  function r11UpList(key) { return Array.isArray(r11.ups[key]) ? r11.ups[key] : (r11.ups[key] ? [r11.ups[key]] : []); }
+  function r11TotalUpImgs() { return r11UpList('product').length + r11UpList('person').length + r11UpList('scene').length; }
+  function r11ImgCap() { var m = r11LineModel(); if (m.provider && m.provider !== 'zzai') return Math.min(9, m.maxImages || 9); return 6; }
+  function r11EffectiveUps() {
+    var cap = r11ImgCap(), left = cap, out = { product: [], person: [], scene: [], truncated: 0 };
+    ['product', 'person', 'scene'].forEach(function (key) {
+      var list = (r11.set[key] === 'upload') ? r11UpList(key) : [];
+      var take = list.slice(0, Math.max(0, left));
+      out[key] = take; out.truncated += list.length - take.length; left -= take.length;
+    });
+    return out;
+  }
+  var R11_SET_LABEL = { product: '商品', person: '角色', scene: '场景', voice: '音色', dialogue: '对白台词', subtitle: '字幕', watermark: '水印', bgm: '背景音乐' };
+  var R11_KEYS = ['product', 'person', 'scene', 'voice', 'subtitle', 'watermark', 'bgm', 'dialogue'];
+  var R11_LINE_META = {
+    1: { price: '¥1.00/15秒段（参考15秒一段，提交参数duration=10）（费用 = 段数 × ¥1.00 × 数量，精确到分；提交预扣、失败退款）', params: '5-300秒（参考15秒一段、提交参数duration=10，长视频分段生成拼接），720P，支持人脸，真人脸可能被审核拦截', stars: '★★★★☆', pro: '模型：沧元 omni。复刻主力，换人物换产品已实测；需填沧元传统 VIDEO 分组 key' },
+    2: { price: '¥0.06/秒（30秒 ¥1.80；费用 = 时长 × ¥0.06 × 数量，31秒 ¥1.86，精确到分；提交预扣、失败退款）', params: '5-300秒（30秒一段，≤30 秒整段直出），720P，支持人脸', stars: '★★★★☆', pro: '模型：沧元 Muse Video 2.0。30秒整段直出，人物产品全换、字幕干净；需填沧元传统 VIDEO 分组 key' },
+    4: { price: '¥2.90/约15秒段（费用 = 段数 × ¥2.90 × 数量，精确到分；提交预扣、失败退款）', params: '5-300秒（约15秒一段，长视频分段生成拼接），720P，支持人脸', stars: '★★★★☆', pro: '模型：沧元 Mini（seedance-2.0-mini）。补段线，便宜线漏换时补一段更稳；需填沧元传统 VIDEO 分组 key' },
+    5: { price: '¥0.03/秒（15秒 ¥0.45、30秒两段 ¥0.90，精确到分；提交预扣、失败退款）', params: '5-300秒（15秒一段分段拼接），768P，1张人物图+源视频，只换人不换产品，保留动作/镜头/音轨', stars: '★★★★☆', pro: '模型：zzai 角色替换极速版。纯换人最便宜已实测；不换产品，要换产品选其他线路。需填 zzai key' },
+    6: { price: '¥3.25/40秒段（费用 = 段数 × ¥3.25 × 数量，40秒整段直出、长视频40秒一段分段拼接，精确到分；提交预扣、失败退款以平台账单为准）', params: '5-300秒（40秒一段），480P，支持人脸；出片慢（实测约25分钟）', stars: '★★★★☆', pro: '模型：86318 HappyWan（cc-happywan-t-480-720）。40秒长段换人物换产品、字幕逐字正确已实测；480P低清，顶部标题可能漏换。需填 86318 key' },
+    3: { price: '按秒：480P ¥0.182/秒 · 720P ¥0.364/秒 · 1080P ¥0.812/秒；带参考视频双倍（480P ¥0.364/秒 · 720P ¥0.728/秒 · 1080P ¥1.624/秒）', params: '5-300秒，480P / 720P / 1080P 可选，支持人脸', stars: '★★★★★', pro: '模型：zzai Wan 3.0。效果最好，价格最贵；分辨率可灵活切换，480P 最便宜。需填 zzai key' }
+  };
+
+  /* 画质提升页 */
+  var enhState = { files: [] }; // [{path,name,size,duration,targetRes,fps}]
+
+  /* 视频反推页 */
+  var revState = { video: null, videoName: '', duration: null, sizeMB: null, useProd: false, imgs: [] };
+  /* v7.15.37 占位缩略图内联 SVG（原占位 jpg 不在包内裂图）；加载失败隐藏 img 不裂图 */
+  var THUMB_PLACEHOLDER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='270' height='480'%3E%3Crect width='270' height='480' fill='%232a2f3a'/%3E%3Ctext x='135' y='245' fill='%238a93a6' font-size='20' text-anchor='middle'%3E暂无预览%3C/text%3E%3C/svg%3E";
+  /* v7.15.36 视频编辑/延长（原站2026-12-24改版同步客户端） */
+  var editState = { video: null, videoName: '', duration: null, imgs: [] };
+  var extState = { video: null, videoName: '', duration: null, imgs: [] };
+  function lineCostYuan(modelKey, dur) {
+    /* 与主进程 models.planExternalSegments 同口径：总长向上取整
+       ceil（15.2秒按16秒计），不用 round 少报费用。 */
+    dur = Math.max(1, Math.ceil(Number(dur) || 0));
+    if (modelKey === 'cangyuan-omni') return Math.ceil(dur / 15) * 1.00;
+    if (modelKey === 'cangyuan-muse2') return Math.round(dur * 0.06 * 100) / 100;
+    if (modelKey === 'cangyuan-mini') return Math.ceil(dur / 15) * 2.90;
+    if (modelKey === 'liangzi-happywan') return Math.ceil(dur / 40) * 3.25;
+    return null;
+  }
+  function lineQuality(modelKey) { return modelKey === 'liangzi-happywan' ? '480p' : '720p'; }
+  function renderEditFee() {
+    var el = $('editFeeText'); if (!el) return;
+    if (!editState.duration) { el.textContent = '上传视频后按线路单价计算'; return; }
+    var c = lineCostYuan(($('editLine') || {}).value, editState.duration);
+    el.textContent = Math.round(editState.duration) + ' 秒 · 预计 ' + money(c) + '（自动分段拼接）';
+  }
+  function renderExtFee() {
+    var el = $('extFeeText'); if (!el) return;
+    var d = parseInt(($('extDur') || {}).value, 10) || 40;
+    var v = $('extDurVal'); if (v) v.textContent = d + 's';
+    var c = lineCostYuan(($('extLine') || {}).value, d);
+    el.textContent = '延长 ' + d + ' 秒 · 预计 ' + money(c) + '（自动分段拼接）';
+  }
+  var toolState = {
+    swap: { video: null, person: null, persons: [], probing: false },
+    wm: { video: null, probing: false },
+    sub: { video: null, probing: false }
+  };
+
+
+  /* ================= 工具 ================= */
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  /* toast 用 popover="manual"（见 index.html #toast）：<dialog> 的 showModal 会把
+     弹窗放进浏览器顶层，普通 fixed 元素永远被盖住，v7.2 里模板弹窗开着时所有
+     校验提示都看不见。popover 也进顶层，先 showPopover 再加 .show（淡入），
+     隐藏时先去 .show 淡出 260ms 再 hidePopover。
+     v7.6 顶层顺序（Chrome 156 实测，最小复现确认）：modal <dialog> 永远盖在
+     popover 之上，后 showPopover 也盖不过去——v7.3 注释“后调用的在上”只对
+     非 modal 成立。所以弹窗开着时把 toast 移进该 dialog 里当普通 fixed 元素
+     （先去掉 popover 属性，否则 UA 样式会把它 display:none），它随 dialog
+     一起画在顶层、落在 dialog 内容之上；没弹窗时放回 body 走 popover。
+     每次 toast() 都先 hidePopover（已打开时 showPopover 是空操作，旧位置
+     会被后开的 dialog 盖住），再按上面规则重挂。 */
+  function toast(msg) {
+    var t = $('toast'); if (!t) return;
+    t.textContent = msg;
+    clearTimeout(toast._hideTimer);
+    clearTimeout(toast._popTimer);
+    try { if (t.matches(':popover-open')) t.hidePopover(); } catch (e) {}
+    var dlgs = document.querySelectorAll('dialog[open]');
+    var dlg = dlgs.length ? dlgs[dlgs.length - 1] : null;
+    if (dlg) {
+      if (t.getAttribute('popover') !== null) t.removeAttribute('popover');
+      if (t.parentNode !== dlg) dlg.appendChild(t);
+    } else {
+      if (t.getAttribute('popover') === null) t.setAttribute('popover', 'manual');
+      if (t.parentNode !== document.body) document.body.appendChild(t);
+      try { if (t.showPopover) t.showPopover(); } catch (e) {}
+    }
+    void t.offsetWidth;
+    t.classList.add('show');
+    toast._hideTimer = setTimeout(function () {
+      t.classList.remove('show');
+      toast._popTimer = setTimeout(function () {
+        try { if (t.hidePopover && t.matches(':popover-open')) t.hidePopover(); } catch (e) {}
+      }, 260);
+    }, 2800);
+  }
+  function money(n) { return '¥' + (Math.round(n * 100) / 100).toFixed(2); }
+  /* 主题切换（与网页版一致）：左下角小圆按钮，默认白色/浅色，按一下变深色，
+     再按回浅色，记住选择（localStorage ai-fuke-theme-v1）。 */
+  var THEME_KEY = 'ai-fuke-theme-v1';
+  function effectiveTheme() { var a = document.documentElement.getAttribute('data-theme'); if (a === 'dark' || a === 'light') return a; return 'light'; }
+  function renderThemeBtn() {
+    var dark = effectiveTheme() === 'dark'; var b = $('themeBtn'); if (!b) return;
+    b.innerHTML = dark
+      ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M19.1 4.9l-1.7 1.7M6.6 17.4l-1.7 1.7"/></svg>'
+      : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z"/></svg>';
+    b.title = dark ? '当前深色，点此切浅色' : '当前浅色，点此切深色';
+    b.setAttribute('aria-label', b.title);
+  }
+  (function () {
+    try { var saved = localStorage.getItem(THEME_KEY); if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved); } catch (e) {}
+    var b = $('themeBtn'); if (!b) return; renderThemeBtn();
+    b.addEventListener('click', function () {
+      var next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+      renderThemeBtn(); toast(next === 'dark' ? '已切深色主题' : '已切浅色主题');
+    });
+  })();
+  /* 防连点：提交按钮在建任务请求往返期间禁用，建完再恢复。之前没有这道
+     锁，连点一次提交会调两次 createTasks、建出两个同名同长的任务，视频
+     管理页看起来就是两张重复卡片。 */
+  /* 提交锁登记表：费用/状态重渲染会重写按钮 disabled（prod/r11/tool），
+     只靠 b.disabled 会被重渲染冲掉、连点重复提交；登记表是锁的真源，
+     各 render 函数置 disabled 时必须叠加 submitLocks[id]。 */
+  var submitLocks = {};
+  function lockBtn(id) { var b = $(id); if (!b || b.disabled || submitLocks[id]) return false; submitLocks[id] = true; b.disabled = true; return true; }
+  /* 每次提交意图一个幂等键：主进程按它去重，重复调用回放已建任务 */
+  function newClientRequestId() { return 'cr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
+  function unlockBtn(id) { delete submitLocks[id]; var b = $(id); if (b) b.disabled = false; }
+  /* 让出一个事件循环，好让按钮先画出“拆解重写中…”这类步骤文字再继续 */
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  /* 任务真实时长：任务对象上从来没有 duration 字段（这就是视频管理页全
+     显示“0 秒”的根因：渲染层取了不存在的 t.duration），真实时长在
+     sourceDuration（对标/生成时长；框架页是 effDuration 压缩后时长），
+     成片生成后以 finalDuration（成片实测时长）为准。 */
+  function taskDur(t) {
+    var d = (t && (t.finalDuration || t.effDuration || t.sourceDuration)) || 0;
+    return (isFinite(d) && d > 0) ? d : null;
+  }
+  function fmtDateTime(s) {
+    if (!s) return '';
+    var d = new Date(s);
+    if (isNaN(d.getTime())) return String(s);
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function fmtDur(sec) {
+    if (sec === null || sec === undefined || !isFinite(sec)) return '';
+    sec = Math.round(sec);
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), ss = sec % 60;
+    function pp(n) { return (n < 10 ? '0' : '') + n; }
+    if (h > 0) return h + '小时' + pp(m) + '分' + pp(ss) + '秒';
+    if (m > 0) return m + '分' + pp(ss) + '秒';
+    return ss + '秒';
+  }
+  /* 计费时长显示（live 原站同款）：“6 秒（原 5.04 秒）”——时长向上取整计费，
+     括号里是原片实测时长。 */
+  function fmtDurBilled(x) {
+    var v = Number(x);
+    if (!isFinite(v) || v <= 0) return '';
+    return Math.ceil(v) + ' 秒（原 ' + v + ' 秒）';
+  }
+  function statusLabel(s) { return { waiting: '等待中', running: '生成中', done: '已完成', failed: '失败', redo: '待重做' }[s] || s; }
+  function statusClass(s) { return { waiting: 'b-wait', running: 'b-run', done: 'b-done', failed: 'b-fail', redo: 'b-redo' }[s] || 'b-wait'; }
+  /* 成片路径常含中文/空格/#/%（任务名拼进文件名）：逐段编码，否则 # 后面被当
+     fragment 截断、% 被当转义，<video> 加载失败只剩黑屏。盘符冒号保留。 */
+  function fileUrl(p) {
+    var parts = String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').split('/');
+    return 'file:///' + parts.map(function (seg, i) {
+      return (i === 0 && /^[A-Za-z]:$/.test(seg)) ? seg : encodeURIComponent(seg);
+    }).join('/');
+  }
+  function getModel(key) {
+    for (var i = 0; i < MODELS.length; i++) if (MODELS[i].key === key) return MODELS[i];
+    return { key: 'wan-3.0', name: 'Wan 3.0', modelId: 'wan-3.0-r2v', rank: 3, rankLabel: '真实度第 3 · 1:1 复刻首选', secondsMin: 2, secondsMax: 30, secondsOptions: [5, 10, 15, 20, 25, 30], resolutions: ['480P', '720P', '1080P'], billing: '按秒', priceRange: '按秒：480P ¥0.182/秒 · 720P ¥0.364/秒 · 1080P ¥0.812/秒；带参考视频双倍', face: '实测可出片：人像参考图不拒收，首帧人脸锁定（2026-12-06 真 key 实测）', supportsFace: true, isDefault11: true };
+  }
+  function modelHas768(m) { return (m.resolutions || []).indexOf('768P') >= 0; }
+  function modelEndpoint(m) {
+    if (m.provider === 'manxiaobai') return 'POST /v1/videos/requests/{request_id}';
+    if (m.provider === 'cangyuan') return 'POST /v1/videos';
+    return m.api === 'new' ? 'POST /v1/videos' : 'POST /v1/video/generations';
+  }
+  /* 该模型是否支持人脸：只读模型记录的 supportsFace 布尔字段（主进程按
+     2026-12-06 真 key 实测逐条记录，见 models.js）；false/缺失 = 不支持，
+     界面不显示人物设定图入口。不要在这里硬编码“全部支持”。 */
+  function modelSupportsFace(m) { return !!(m && m.supportsFace === true); }
+  function providerLabel(provider) { return { zzai: 'zzai', cangyuan: '沧元', manxiaobai: '漫小白', liangzi86318: '86318量子跃迁' }[provider] || provider || 'zzai'; }
+  function isExternalModel(m) { return !!(m && m.provider && (m.provider !== 'zzai' || m.segmented)); }
+  function modelPurposeForCtx(ctx) {
+    return { gen: 'generation', wall: 'template', prod: 'product', frame: 'replication', rev: 'generation', sd: 'generation' }[ctx] || 'generation';
+  }
+  function modelSupportsPurpose(m, purpose) {
+    return !m || !Array.isArray(m.purposes) || m.purposes.indexOf(purpose) >= 0;
+  }
+  function externalPlan(m, durationSec) {
+    if (!isExternalModel(m)) return null;
+    var duration = Number(durationSec);
+    if (!isFinite(duration) || duration <= 0) return null;
+    var cap = m.segmentSeconds || m.secondsMax || 15;
+    var total = Math.max(1, Math.ceil(duration));
+    /* 与主进程 models.planExternalSegments 同口径：总长在单段上限
+       secondsMax 内就一段直出（如段长规划15但上限30的30秒一条），
+       不按 cap 切两段多报一倍。 */
+    var count = (!m.fixedSeconds && m.secondsMax && total <= m.secondsMax)
+      ? 1 : Math.max(1, Math.ceil(total / cap));
+    var segs;
+    if (m.fixedSeconds) {
+      segs = [];
+      for (var i = 0; i < count; i++) segs.push(m.fixedSeconds);
+    } else {
+      var base = Math.floor(total / count), extra = total - base * count;
+      segs = [];
+      for (var j = 0; j < count; j++) segs.push(base + (j < extra ? 1 : 0));
+    }
+    /* 极短时长按模型最低提交秒数计费（Muse Video 2.0 最低 4 秒、
+       漫小白 Mini 最低 5 秒）：2 秒目标实际按 4 秒提交扣费，
+       费用不能按 2 秒算。与主进程 models.planExternalSegments 同口径。 */
+    var minSec = m.fixedSeconds || m.secondsMin || 1;
+    var submitted = segs.reduce(function (a, b) { return a + Math.max(b, minSec); }, 0);
+    var cost = m.billingType === 'perSecond'
+      ? Math.round(submitted * (m.pricePerSecond || 0) * 100) / 100
+      : Math.round(count * (m.unitPrice || 0) * 100) / 100;
+    return { target: total, count: count, segmentSeconds: segs, submittedSeconds: submitted, cost: cost };
+  }
+  /* omni 报价口径（2026-12-23实测更新）：¥1.00/15秒段，费用=ceil(时长/15)*¥1.00（30秒=¥2.00）；
+     参考视频15秒一段、提交参数duration=10，实测完整输出15.04秒含尾段。不依赖模型注册表段长，
+     角色替换与1:1线路一同口径、实时重算。Mini约15秒段保留。真人脸素材可能被审核拦截。 */
+  function omniQuote(durationSec) { var d = Number(durationSec); if (!isFinite(d) || d <= 0) return null; var count = Math.max(1, Math.ceil(Math.ceil(d) / 15)); return { count: count, cost: count * 1.00 }; }
+  /* 长视频（46–165秒）分段计划：外部线走 externalPlan（现有分段执行路径），
+     zzai线按单段上限切段逐段预估；提交带 lenMode/targetSeconds/segments，
+     不登记死任务——建任务失败如实报错（zzai生成类后端分段为后端缺口，见长视频说明）。 */
+  function longSegPlan(m, durationSec) {
+    var ext = externalPlan(m, durationSec);
+    if (ext) return ext;
+    var total = Math.max(1, Math.ceil(Number(durationSec) || 0));
+    var cap = m.secondsAllowed ? 15 : (m.secondsMax || 30);
+    var count = Math.max(1, Math.ceil(total / cap));
+    var base = Math.floor(total / count), extra = total - base * count, segs = [];
+    for (var i = 0; i < count; i++) segs.push(base + (i < extra ? 1 : 0));
+    if (m.secondsAllowed) { segs = []; var rem = total; while (rem > 15) { segs.push(15); rem -= 15; } if (rem > 0) segs.push(rem <= 5 ? 5 : (rem <= 10 ? 10 : 15)); count = segs.length; }
+    return { target: total, count: count, segmentSeconds: segs, submittedSeconds: segs.reduce(function (a, b) { return a + b; }, 0), cost: null };
+  }
+  function longFeeEst(ctx, m, durationSec, res, ratio) {
+    var plan = longSegPlan(m, durationSec);
+    if (plan.cost !== null && plan.cost !== undefined) return { state: 'ok', amount: plan.cost, plan: plan };
+    var byLen = {}; plan.segmentSeconds.forEach(function (x) { byLen[x] = (byLen[x] || 0) + 1; });
+    var total = 0, pending = false, failed = false, noKey = false;
+    Object.keys(byLen).forEach(function (len) {
+      var e = requestUnitEst(ctx, { modelKey: m.key, seconds: Number(len), res: res, ratio: ratio, prompt: estPromptFor(ctx, { dur: Number(len) }) });
+      if (e.state === 'ok') total += e.amount * byLen[len];
+      else if (e.state === 'pending') pending = true;
+      else { failed = true; if (e.noKey) noKey = true; }
+    });
+    if (pending) return { state: 'pending', amount: null, plan: plan };
+    if (failed) return { state: 'failed', amount: null, plan: plan, noKey: noKey };
+    return { state: 'ok', amount: Math.round(total * 100) / 100, plan: plan };
+  }
+  function longNoteText(m, dur, feeAmount) {
+    var plan = longSegPlan(m, dur);
+    var txt = '长视频 ' + dur + ' 秒：按 ' + m.name + ' 单段上限分 ' + plan.count + ' 段（' + plan.segmentSeconds.join('+') + ' 秒）生成后拼接，不是单模型一次直出；画质默认480P、比例9:16、素材剩9图0视1音、支持人脸（以模型为准）。';
+    if (feeAmount !== null && feeAmount !== undefined) {
+      txt += '延长费人民币明示：' + dur + ' 秒预计 ¥' + Number(feeAmount).toFixed(2);
+      var baseFee = null;
+      var bp = longSegPlan(m, 30);
+      if (bp.cost !== null && bp.cost !== undefined) baseFee = bp.cost;
+      if (baseFee !== null && dur > 30) txt += '（比30秒 ¥' + baseFee.toFixed(2) + ' 多 ¥' + Math.max(0, feeAmount - baseFee).toFixed(2) + '）';
+      txt += '，提交预扣、失败退款以平台账单为准。';
+    } else txt += '延长费按所选模型人民币实价×时长/段数计算，预估出来后明示金额。';
+    if (!isExternalModel(m)) txt += '注：zzai线长视频按段预估，提交走分段路径；若后端未接通会当场报错、不登记死任务。';
+    return txt;
+  }
+  function providerKeyInfo(provider, group) {
+    var map = {
+      'cangyuan:video': 'cangyuanVideo', 'cangyuan:smart': 'cangyuanSmart',
+      'manxiaobai:seedance': 'manxiaobaiSeedance', 'manxiaobai:video': 'manxiaobaiVideo', 'liangzi86318:default': 'liangzi86318'
+    };
+    var info = settings.providerKeys && settings.providerKeys[map[provider + ':' + group]];
+    if (info) return info;
+    if (provider === 'cangyuan' && group === 'video') return { has: !!settings.hasCangyuanKey, masked: settings.maskedCangyuanKey || '' };
+    return { has: false, masked: '' };
+  }
+  function hasProviderKeyForModel(m) {
+    if (!isExternalModel(m) || m.provider === 'zzai') return !!settings.hasKey;
+    if (providerKeyInfo(m.provider, m.group).has) return true;
+    return !!(m.altGroup && providerKeyInfo(m.provider, m.altGroup).has);
+  }
+  function ensureModelKeys(m, needUpload) {
+    if (!isExternalModel(m) || m.provider === 'zzai') {
+      if (!settings.hasKey) { openZzaiDialog(); toast('请先配置 zzai API key'); return false; }
+      return true;
+    }
+    if (!hasProviderKeyForModel(m)) {
+      openZzaiDialog();
+      toast('请先配置' + providerLabel(m.provider) + '「' + (m.groupLabel || m.group) + '」key（弹窗下方分组栏）');
+      return false;
+    }
+    if (needUpload && !settings.hasKey) {
+      openZzaiDialog();
+      toast(providerLabel(m.provider) + '线还要 zzai key 上传本地参考素材，请先配置 zzai key');
+      return false;
+    }
+    return true;
+  }
+  function modelDurationFits(m, duration) {
+    if (isExternalModel(m)) return true; // 外部线自动分段拼接，目标总时长可超过单段上限
+    if (m.fixedSeconds) return true;
+    return duration >= m.secondsMin && duration <= m.secondsMax;
+  }
+
+  /* ================= 按模型实时预估（v7.3） ================= */
+  /* 费用不再用写死的 MiniMax 固定单价算：旧 resRate()（480P ¥0.06/秒、768P ¥0.10/秒、
+     1080P ¥0.15/秒）只看分辨率不看模型，选 Seedance 也显示 MiniMax 的价，模板页
+     永远 ¥1.50，显示价 ≠ 实际扣费。现在一律按所选模型 + 时长 + 分辨率 + 比例调
+     /estimate（window.api.estimateGen），显示价 = 实际扣费。
+     单条（1 次生成）的预估按 (modelKey|seconds|res|ratio) 缓存：价格只跟这四个参数
+     有关，提示词内容不影响价；数量只是 × N；模板/框架拆解重写费约 ¥0.20
+     一次（缓存命中 ¥0）计入总价，商品页本机拼装 ¥0。
+     预估失败时不编数字：显示模型页区间价（priceRange），提交时 estCost 记 null，
+     按实际扣费结算（与 1:1 同口径）。 */
+  var estCache = {}; // key -> { state: 'ok'|'failed'|'pending', amount, approx, seq, failedAt }
+  var EST_FAIL_TTL_MS = 30000; // 预估失败只缓存 30 秒防刷接口，过期自动重试，不永久缓存
+  function clearEstFailures() {
+    Object.keys(estCache).forEach(function (k) { if (estCache[k] && estCache[k].state === 'failed') delete estCache[k]; });
+    r11EstFailedKey = ''; r11EstFailedAt = 0;
+  }
+  var estSeq = 0;
+  function estUnitKey(modelKey, seconds, res, ratio) { return [modelKey, seconds, res, ratio].join('|'); }
+  /* 各页预估用的提示词：只为让接口返回金额（接口要一个非空提示词），价格本身
+     不随提示词变；各页用提交时同款提示词拼法，没填时用占位。 */
+  function estPromptFor(ctx, o) {
+    o = o || {};
+    if (ctx === 'gen' || ctx === 'sd') {
+      var p = ((ctx === 'gen' ? $('genPrompt') : $('sdPlain')) || {}).value || '';
+      return p.trim() || '生成一段视频';
+    }
+    if (ctx === 'prod') return buildRewritePrompt({ kind: 'prod', dur: o.dur, structText: o.structText || '', prodName: ($('prodName') || {}).value || '', desc: ($('prodInfo') || {}).value || '', country: ($('prodCountry') || {}).value || '中国', lang: ($('prodLang') || {}).value || '普通话', hasProdImg: (prodState.imgs || []).length > 0 });
+    if (ctx === 'frame') return buildRewritePrompt({ kind: 'frame', dur: o.dur, keepText: '保持对标视频的叙事节奏、营销结构与镜头结构（分镜顺序、动作、节奏不变），只替换其中的人物、场景与商品。', prodName: ($('frameProdName') || {}).value || '', desc: ($('frameProdInfo') || {}).value || '', country: ($('frameCountry') || {}).value || '中国', lang: ($('frameLang') || {}).value || '普通话', hasProdImg: (frameState.imgs || []).length > 0 });
+    if (ctx === 'wall') { var t = curTpl(); return buildRewritePrompt({ kind: 'tpl', dur: o.dur || (t && t.dur), structText: (t && t.struct) || '', tplName: (t && t.name) || '', tplCat: (t && t.cat) || '', prodName: ($('tdProdName') || {}).value || '', desc: ($('tdDesc') || {}).value || '', country: ($('tdCountry') || {}).value || '中国', lang: ($('tdLang') || {}).value || '普通话', hasProdImg: (tdRefs.media || []).length > 0 }); }
+    return '生成一段视频';
+  }
+  /* 问一次单条预估（带缓存 + 序号防旧请求盖新结果，与 1:1 refreshR11Estimate 同套路）。
+     返回缓存条目 { state, amount, approx }：'ok' 有金额；'pending' 正在估（调用方显示
+     “正在预估…”）；'failed' 估失败（调用方显示区间价，不编数字）。估出后自动重画该页费用。 */
+  function requestUnitEst(ctx, params) {
+    var key = estUnitKey(params.modelKey, params.seconds, params.res, params.ratio);
+    var extModel = getModel(params.modelKey);
+    var extPlan = externalPlan(extModel, params.seconds);
+    if (extPlan) {
+      estCache[key] = { state: 'ok', amount: extPlan.cost, approx: false, range: null, plan: extPlan };
+      return estCache[key];
+    }
+    var hit = estCache[key];
+    if (hit && hit.state === 'ok') return hit;
+    if (hit && hit.state === 'pending') return hit;
+    if (hit && hit.state === 'failed') {
+      // 失败不永久缓存：没 key 时配上 key 立刻重试；接口失败 30 秒后重试
+      var fresh = Date.now() - (hit.failedAt || 0) < EST_FAIL_TTL_MS;
+      if (fresh && !(hit.noKey && settings.hasKey)) return hit;
+      delete estCache[key];
+    }
+    if (!settings.hasKey) { estCache[key] = { state: 'failed', amount: null, noKey: true, failedAt: Date.now() }; return estCache[key]; }
+    var seq = ++estSeq;
+    estCache[key] = { state: 'pending', amount: null, seq: seq };
+    window.api.estimateGen({ modelKey: params.modelKey, prompt: params.prompt, imageUrls: [], videoUrls: [], audioUrls: [], seconds: params.seconds, resolution: String(params.res || '720P').toLowerCase(), ratio: params.ratio || '9:16' })
+      .then(function (r) {
+        var cur = estCache[key];
+        if (!cur || cur.seq !== seq) return; // 参数又变了：丢弃这轮
+        if (r && r.ok && r.amount !== null && r.amount !== undefined && isFinite(Number(r.amount))) estCache[key] = { state: 'ok', amount: Number(r.amount), approx: !!r.approximate, range: validRange(r.range) };
+        else estCache[key] = { state: 'failed', amount: null, failedAt: Date.now() };
+        rerenderFee(ctx);
+      }, function () {
+        var cur = estCache[key];
+        if (!cur || cur.seq !== seq) return;
+        estCache[key] = { state: 'failed', amount: null, failedAt: Date.now() };
+        rerenderFee(ctx);
+      });
+    return estCache[key];
+  }
+  /* 当前参数的单条预估金额（已估出才返回数字，否则 null）；提交时用它，正在估
+     时提交会被拦下提示稍等，估失败时提交记 null、按实际扣费结算。 */
+  function estUnitNow(modelKey, seconds, res, ratio) {
+    var e = estCache[estUnitKey(modelKey, seconds, res, ratio)];
+    return (e && e.state === 'ok') ? e.amount : null;
+  }
+  function estUnitPending(modelKey, seconds, res, ratio) {
+    var e = estCache[estUnitKey(modelKey, seconds, res, ratio)];
+    return !!(e && e.state === 'pending');
+  }
+  /* v7.4：费用显示改区间价。预估接口返回 range {low, high} 时显示区间原值
+     （精确到分：money() 本身就是 toFixed(2)，不四舍五入到角/元、不收窄，
+     API 给多宽就显示多宽）；只给点值没给区间时（MiniMax 固定价 basis fixed、
+     range 为 null）显示点值，不硬凑区间。只改显示，不改计费逻辑：estCost
+     登记、X-Max-Cost 上限、planner.exactCost 都不动。 */
+  function validRange(rg) {
+    if (!rg) return null;
+    var lo = Number(rg.low), hi = Number(rg.high);
+    if (!isFinite(lo) || !isFinite(hi) || hi < lo) return null;
+    return { low: lo, high: hi };
+  }
+  function rangeOf(est) { return (est && est.state === 'ok') ? validRange(est.range) : null; }
+  function unitFeeText(est) { // 单条预估：有区间 → '约 ¥低–¥高'，无区间 → 点值
+    var r = rangeOf(est);
+    if (r) return '约 ' + money(r.low) + '–' + money(r.high);
+    return money(est.amount) + (est.approx ? '（约）' : '');
+  }
+  function totalFeeText(est, count, extra, approxSuffix) { // 总价：区间按数量/拆解费缩放；无区间 → 点值
+    var r = rangeOf(est);
+    if (r) {
+      var lo = Math.round(r.low * count * 100) / 100, hi = Math.round(r.high * count * 100) / 100;
+      if (extra) { lo = Math.round((lo + extra) * 100) / 100; hi = Math.round((hi + extra) * 100) / 100; }
+      return '约 ' + money(lo) + '–' + money(hi);
+    }
+    var p = Math.round(est.amount * count * 100) / 100;
+    if (extra) p = Math.round((p + extra) * 100) / 100;
+    return money(p) + (approxSuffix && est.approx ? '（约）' : '');
+  }
+  function estUnitEntry(modelKey, seconds, res, ratio) { return estCache[estUnitKey(modelKey, seconds, res, ratio)] || null; }
+  function rerenderFee(ctx) {
+    if (ctx === 'gen') renderGenFee();
+    else if (ctx === 'prod') renderProdFee();
+    else if (ctx === 'frame') renderFrameFee();
+    else if (ctx === 'wall') renderTdFee();
+    else if (ctx === 'sd') syncSdModel();
+  }
+  /* 分辨率自动纠正：所选模型没有当前分辨率档时，换成最接近的一档并提示。
+     MiniMax 系没有 720P → 纠到 768P；其他模型没有 768P → 纠到 720P；再没有就取第一档。
+     调用处：各页费用渲染开头（模型刚换、页面刚打开都覆盖到）。只改 modRes 与下拉框值，
+     不触发 change 事件，不会循环。 */
+  var RES_SEL_BY_CTX = { gen: 'genResSel', prod: 'prodResSel', frame: 'frameResSel', wall: 'tdResSel', rev: 'genResSel', sd: 'sdRes' };
+  function autoFitRes(ctx) {
+    var m = getModel(modSel[ctx]);
+    var cur = (modRes[ctx] || '720P').toUpperCase();
+    var avail = (m.resolutions || []).map(function (r) { return String(r).toUpperCase(); });
+    if (avail.indexOf(cur) >= 0) return false;
+    var next = null;
+    if (cur === '720P' && avail.indexOf('768P') >= 0) next = '768P';
+    else if (cur === '768P' && avail.indexOf('720P') >= 0) next = '720P';
+    else next = avail[0] || '720P';
+    modRes[ctx] = next;
+    var sel = $(RES_SEL_BY_CTX[ctx]);
+    if (sel) sel.value = next;
+    toast(m.name + ' 没有 ' + cur + ' 这一档，已自动改成 ' + next);
+    return true;
+  }
+  function effRes(ctx) {
+    var m = getModel(modSel[ctx]);
+    var r = modRes[ctx] || '720P';
+    return (r === '768P' && !modelHas768(m)) ? '720P' : r;
+  }
+  function resNoteText(ctx) {
+    var m = getModel(modSel[ctx]);
+    if (modRes[ctx] === '768P' && !modelHas768(m)) return '768P 只有 MiniMax H3 有，' + m.name + ' 没有 768P，已自动映射到 720P 生成。';
+    if (modRes[ctx] === '768P') return '768P 是 MiniMax H3 的原生档位。';
+    if (isExternalModel(m)) return providerLabel(m.provider) + '「' + (m.groupLabel || m.group) + '」· ' + m.priceRange + '；参考图最多 ' + (m.maxImages || 9) + ' 张。';
+    return '省钱打法：先用 480P/720P 生成，再去「画质提升」提到 1080P，比直接生成 1080P 省一半。';
+  }
+  /* 拆解重写费：模板/框架真拆解走 zzai 视觉逐镜 + ASR + 聊天重写，
+     实测一次约 ¥0.20（templateDecompose.js 费用注释），缓存命中 ¥0。
+     以前界面标免费、总价也不含，是假免费。现计入预计总价
+     并明示约数与缓存口径，实扣以 zzai 账单为准。商品页拆解是本机
+     规则拼装、不调 AI，仍为 ¥0.00 并明示。 */
+  var DECOMPOSE_FEE_EST = 0.20;
+  function decomposeFeeEst() { return settings.hasKey ? DECOMPOSE_FEE_EST : 0; } // 没配 zzai key 不真拆解、不预估这笔
+  function decomposeFeeText() { return settings.hasKey ? '约 ¥0.20（首次拆解+重写，缓存命中 ¥0.00，以 zzai 账单为准）' : '¥0.00（未配 zzai key，本地组装；配 key 真拆解约 ¥0.20）'; }
+  function feeHtml(ctx, opts) {
+    var m = getModel(modSel[ctx]);
+    /* 拆解重写费明示：opts.decomposeFeeText 传约数文案（模板/框架真拆解），
+       decomposeFee 传数字（商品页本机拼装 ¥0）；都不传 = 本功能不涉及。 */
+    var decText;
+    if (opts.decomposeFeeText) decText = opts.decomposeFeeText;
+    else if (opts.decomposeFee !== undefined && opts.decomposeFee !== null) decText = money(opts.decomposeFee) + (opts.decomposeFee === 0 ? '（本机拼装，不调 AI）' : '');
+    else if (opts.decompose) decText = decomposeFeeText();
+    else decText = '—（本功能不涉及拆解重写）';
+    /* 费用文案全是纯文本（模型名/价目/备注），拼 innerHTML 前一律转义 */
+    var h = '<div class="fee-row"><span>拆解重写费</span><b>' + esc(decText) + '</b></div>';
+    h += '<div class="fee-row"><span>生成费</span><b>' + esc(opts.feeText || (m.name + ' × ' + opts.durText + ' × ' + effRes(ctx) + ' × ' + opts.count + ' 条 · ' + m.billing + ' · 以客户端预估接口为准')) + '</b></div>';
+    h += '<div class="fee-row total"><span>' + esc(opts.totalLabel || '总计消耗') + '</span><b>' + esc(opts.totalText || '提交后由客户端预估接口返回') + '</b></div>';
+    h += '<div class="fee-note">' + esc(opts.noteText || '生成失败自动退还生成费，未生成不扣费。') + '</div>';
+    if (opts.saveTip) h += '<div class="fee-note save">省钱提示：分辨率不用纠结——选便宜的 480P/720P 生成，再用「画质提升」提到 1080P，比直接生成 1080P 省一半。</div>';
+    return h;
+  }
+  /* v7.3：渲染层的 exactCost / resRate / RATES 已删除——费用一律走 /estimate
+     （requestUnitEst），不再用 MiniMax 固定单价算任何页面的显示价。主进程
+     planner.exactCost 还在（任务成本记账用，与显示无关），不要动它。 */
+  function segSum(segs) { return segs ? segs.reduce(function (a, b) { return a + b; }, 0) : 0; }
+
+  /* seg 容器里当前 active 按钮的某个 data-* 值（各页的比例/分辨率段都用这个读） */
+  function activeSegVal(segId, attr) {
+    var seg = $(segId);
+    if (!seg) return null;
+    var btn = seg.querySelector('button.active') || seg.querySelector('button');
+    return btn ? btn.getAttribute(attr) : null;
+  }
+  var tdRefs = { media: [], person: null, scene: null };
+
+  /* ================= 视频探查：probe + 浏览器兜底 ================= */
+  /* probeVideoFile：主进程 ffmpeg 探查的包一层。e2e 回归测试可设
+     window.__e2eProbeFail={probe:true} 模拟 probe 失败、设
+     window.__e2eProbeDelayMs=毫秒 模拟 probe 变慢；正常使用时这两个
+     钩子不存在，走真实 probe。 */
+  function probeVideoFile(p) {
+    var stub = window.__e2eProbeFail;
+    function run() {
+      if (stub && stub.probe) return Promise.resolve({ ok: false, error: 'e2e stub: probe 失败' });
+      return window.api.probeVideo(p);
+    }
+    var delay = window.__e2eProbeDelayMs || 0;
+    if (delay > 0) return new Promise(function (resolve) { setTimeout(function () { run().then(resolve, function (e) { resolve({ ok: false, error: String(e && e.message || e) }); }); }, delay); });
+    return run();
+  }
+  /* readVideoDurationFallback：probe 读不到时长（ok:false 或 duration 为 0/
+     无效）时，用浏览器 <video> 元素读元数据兜底。8 秒超时仍读不到就放弃，
+     返回 null（调用方再提示手动填）。__e2eProbeFail.fallback=true 时
+     直接返回 null，模拟“连浏览器也读不到”的回归场景。 */
+  function readVideoDurationFallback(p) {
+    if (window.__e2eProbeFail && window.__e2eProbeFail.fallback) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      var v = document.createElement('video');
+      v.preload = 'metadata';
+      v.muted = true;
+      var done = false;
+      var timer = setTimeout(function () { finish(null); }, 8000);
+      function finish(d) {
+        if (done) return; done = true; clearTimeout(timer);
+        try { v.removeAttribute('src'); v.load(); } catch (e) {}
+        resolve(d);
+      }
+      v.onloadedmetadata = function () { var d = v.duration; finish(isFinite(d) && d > 0 ? d : null); };
+      v.onerror = function () { finish(null); };
+      v.src = fileUrl(p);
+    });
+  }
+  function probeDurationOk(info) {
+    return !!(info && info.ok && isFinite(info.duration) && info.duration > 0) ? info.duration : null;
+  }
+  /* F-01 / F-04：抖音链接解析（与小五小六同通道：公开解析服务 Bugpk，
+     不调用原厂商后端，不绕过登录/验证码）。主进程负责解析 + 下载到本机，
+     这里只拿回本地路径，再按各页“已上传本地视频”的同款流程登记——时长
+     用主进程 ffprobe 实测值，Bugpk 的 duration 只当兜底。失败时如实返回
+     原因，绝不编造标题/地址；部分解析（只有标题/封面）也带回展示。 */
+  async function callParseDouyinLink(rawInput, maxMB, maxSeconds) {
+    if (!window.api || !window.api.parseDouyinLink) return { ok: false, error: '当前版本不支持链接解析，请直接上传本地视频文件。' };
+    try {
+      var r = await window.api.parseDouyinLink(rawInput, { maxMB: maxMB || 200, maxSeconds: maxSeconds || 0 });
+      return r || { ok: false, error: '解析服务没有返回结果' };
+    } catch (e) {
+      return { ok: false, error: '解析请求失败：' + (e && e.message || e) };
+    }
+  }
+  /* 解析成功/部分解析的 chip：封面 + 标题 + 作者 + 时长。 */
+  function linkParseChipHtml(p) {
+    var inner = '';
+    if (p.cover_url) inner += '<img src="' + esc(p.cover_url) + '" alt="">';
+    inner += esc((p.title || p.name || '抖音视频') + (p.author_name ? ' · ' + p.author_name : '') + (p.duration ? ' · ' + fmtDur(p.duration) : ''));
+    return '<span class="chip">' + inner + '</span>';
+  }
+  /* A-05：对标时长只读——只在视频已上传且时长已自动读到时锁定输入框；
+     还没读到时长（探查失败 / 链接解析没接通）时保持可手动填，不堵路。
+     解锁点：开始上传（时长清空时）、探查失败、点红 X 移除视频。 */
+  function setDurLocked(inputId, locked) {
+    var el = $(inputId);
+    if (!el) return;
+    el.disabled = !!locked;
+    el.readOnly = !!locked;
+    el.setAttribute('aria-readonly', locked ? 'true' : 'false');
+    el.title = locked ? '时长跟随对标视频自动填入，不可修改' : '';
+  }
+
+  /* ================= 1:1 复刻（与网页版同逻辑） ================= */
+  function r11IsLong() { return r11.duration !== null && r11.duration >= 16; }
+  /* 1:1 计价（2026-12-07 用户决定）：走 Wan 3.0 的 /estimate 预估接口，
+     不再用 MiniMax 固定单价（480P ¥0.06/秒等）算。真 key 实测：Wan 3.0 r2v
+     按秒计费，不带参考视频时 480P ¥0.182/秒、720P ¥0.364/秒、
+     1080P ¥0.812/秒；带参考视频（@视频1）时 Wan 单价翻倍（480P 约
+     ¥0.36/秒，真 key 实测 15 秒 480P 实扣 ¥5.46）。参考图张数不影响价
+     （0/1/4 张同价）。显示预估必须按提交体同口径传 videoUrls（见下面
+     r11VideoUrlsFor，与主进程 pipeline.refVideoUrlsFor 同守门条件），
+     否则 Wan 线路按钮总价会比实际扣费低一半。
+     估价按“提交段”分段：与主进程 planner.planSegments / planLongSegments
+     （Wan 3.0：短视频段长 ≤30 秒，≥60 秒长视频默认段长 15 秒）同口径的
+     整数段；不同段长各调一次 /estimate，按段数加总（同段长同价，只调一次）。
+     注意：/estimate 只收整数秒，分数段会被 400 拒绝，所以这里不用旧的
+     planSegmentsExact（8.2 + 8.2 这类分数段只存在于旧显示里，已随旧口径
+     一起去掉；16.4 秒向上补齐为一段 17 秒提交，按 17 秒预估，装配时裁回
+     16.4 秒——与主进程 planSegments 的 Math.ceil 同口径，旧的按 16 秒提交
+     会让成片短 0.4 秒，2026-12-09 已修）。 */
+  var r11EstTotal = null; // 最近一次 /estimate 算出的 1:1 总价，null = 还没估出或估失败（不编数字）
+  var r11EstRange = null; // v7.4：同次预估的区间总价 {low, high}（各段 range 原值加总，精确到分）；没给区间时为 null、显示点值
+  var r11EstApprox = true; // 预估接口返回 approximate 时显示“约”
+  var r11EstKey = ''; // 估出总价时对应的参数 key
+  var r11EstFailedKey = ''; // 估失败时对应的参数 key（30 秒内同参数不再反复调，过期重试）
+  var r11EstFailedAt = 0;
+  var r11EstPendingKey = ''; // 正在估的参数 key
+  var r11EstSeq = 0; // 估价序号：旧请求回来时丢弃，防止慢请求盖掉新参数的结果
+  function r11EstSegments(d) {
+    if (!d || !isFinite(d) || d <= 0) return null;
+    var total = Math.ceil(d);
+    var m = r11LineModel();
+    var plan = externalPlan(m, total);
+    if (plan) return plan.segmentSeconds;
+    if (r11LineModelKey() === 'minimax-std') {
+      var msegs = [], rem = total;
+      while (rem > 15) { msegs.push(15); rem -= 15; }
+      if (rem > 0) msegs.push(rem <= 5 ? 5 : (rem <= 10 ? 10 : 15));
+      return msegs;
+    }
+    var maxSeg = (d >= 60 || r11.video) ? 15 : 30;
+    if (total <= 2) return [Math.max(total, 2)];
+    var n = Math.ceil(total / maxSeg);
+    var base = Math.floor(total / n), extra = total - base * n, segs = [];
+    for (var i = 0; i < n; i++) segs.push(base + (i < extra ? 1 : 0));
+    return segs;
+  }
+  function r11EstCacheKey() { return [r11.line, r11.res, r11.ratio, r11.duration, r11.video ? 'v' : ''].join('|'); }
+  /* 1:1 界面预估带不带参考视频（与主进程 pipeline.refVideoUrlsFor 同口径，
+     逐段判断，len 是本段秒数）：
+     - Wan 线路（线路 1–3，materials content+images）和 MiniMax 线路
+       （线路四，materials images）都把参考视频发给模型：MiniMax 的视频
+       字段是 metadata.content 里的 video_url，2026-12-09 真生成探测确认
+       fast/std 都真用视频（见 zzai.buildVideoBody），v7.4 起不再按旧行为走 []。
+     - 带视频时段长上限 15 秒：超长段流水线也不发（按不带视频的价），
+       预估同口径不发，否则 validateSeconds 会抛错、整轮预估失败。
+       （r11EstSegments 有视频时已把段长压到 ≤15 秒，这里是第二道防线。）
+     - 渲染层没有已上传的 URL：传本地路径 r11.video。/estimate 只按请求体
+       结构（metadata.content 里有没有 video_url）计价、不拉取视频；提交时
+       流水线会先 uploadIfLocal 换成真实 URL 再发。若服务端日后校验 URL
+       格式导致预估失败，走现有失败口径（不编数字），不要在这里硬编价格。
+     - 1:1 各线路只有 Wan / MiniMax 两个模型键；日后若加 Seedance 线路，
+       这里要跟 pipeline.refVideoUrlsFor 对齐（content 系才发；Seedance
+       2.5 editMode 按段发片段、没有片段就不发，不回落整条原片），不要只
+       按模型键硬编码。 */
+  function r11VideoUrlsFor(len) {
+    if (!r11.video) return [];
+    var mk = r11LineModelKey();
+    if (mk !== 'wan-3.0' && mk !== 'minimax-std' && mk !== 'minimax') return [];
+    if (!len || len > 15) return [];
+    return [r11.video];
+  }
+  function r11TotalCost() { return r11EstTotal; } // 提交时登记的预计费用：最近一次预估总价，没估出就是 null
+  function refreshR11Estimate() {
+    var key = r11EstCacheKey();
+    if (!r11.line || !r11.duration || key === r11EstKey || key === r11EstPendingKey) return;
+    // 预估失败不永久缓存：30 秒后同参数可重试；配上 key 后立刻可重试
+    if (key === r11EstFailedKey && Date.now() - r11EstFailedAt < EST_FAIL_TTL_MS && settings.hasKey) return;
+    var seq = ++r11EstSeq;
+    r11EstPendingKey = key;
+    renderR11Cost();
+    var segs = r11EstSegments(r11.duration);
+    if (!segs) { r11EstPendingKey = ''; r11EstFailedKey = key; r11EstFailedAt = Date.now(); if (seq === r11EstSeq) renderR11Cost(); return; }
+    var extPlan = externalPlan(r11LineModel(), r11.duration);
+    if (r11.line === 1) { var oq = omniQuote(r11.duration); if (oq) extPlan = { count: oq.count, cost: oq.cost, segmentSeconds: extPlan ? extPlan.segmentSeconds : [] }; }
+    if (extPlan) {
+      r11EstPendingKey = '';
+      r11EstTotal = extPlan.cost;
+      r11EstRange = null; r11EstApprox = false; r11EstKey = key;
+      renderR11Cost();
+      return;
+    }
+    if (!settings.hasKey) { r11EstPendingKey = ''; r11EstFailedKey = key; r11EstFailedAt = Date.now(); if (seq === r11EstSeq) renderR11Cost(); return; }
+    var byLen = {};
+    segs.forEach(function (s) { byLen[s] = (byLen[s] || 0) + 1; });
+    var lens = Object.keys(byLen).map(function (x) { return Number(x); });
+    var total = 0, totalLo = 0, totalHi = 0, hasRange = false, approx = false, ok = true, idx = 0;
+    (function next() {
+      if (seq !== r11EstSeq) return; // 参数又变了：丢弃这轮
+      if (idx >= lens.length) {
+        r11EstPendingKey = '';
+        if (ok) { r11EstTotal = Math.round(total * 100) / 100; r11EstRange = hasRange ? { low: Math.round(totalLo * 100) / 100, high: Math.round(totalHi * 100) / 100 } : null; r11EstApprox = approx; r11EstKey = key; }
+        else { r11EstTotal = null; r11EstRange = null; r11EstFailedKey = key; r11EstFailedAt = Date.now(); }
+        renderR11Cost();
+        return;
+      }
+      var len = lens[idx++];
+      window.api.estimateGen({ modelKey: r11LineModelKey(), prompt: buildR11Prompt(), imageUrls: [], videoUrls: r11VideoUrlsFor(len), audioUrls: [], seconds: len, resolution: r11.res.toLowerCase(), ratio: r11.ratio })
+        .then(function (r) {
+          if (seq !== r11EstSeq) return;
+          if (r && r.ok && r.amount !== null && r.amount !== undefined && isFinite(Number(r.amount))) {
+            var amt = Number(r.amount);
+            total += amt * byLen[len];
+            var rg = validRange(r.range);
+            if (rg) { hasRange = true; totalLo += rg.low * byLen[len]; totalHi += rg.high * byLen[len]; }
+            else { totalLo += amt * byLen[len]; totalHi += amt * byLen[len]; } // 该段只给点值：点值即区间的两端，不硬凑
+            if (r.approximate) approx = true;
+          } else ok = false;
+          next();
+        }, function () { if (seq === r11EstSeq) { ok = false; next(); } });
+    })();
+  }
+  function r11ValText(v) { return { keep: '保持不变', auto: '自动匹配', modify: '修改', upload: '上传替换', remove: 'AI 去除' }[v] || v; }
+  /* 1:1 提示词自动组合（2026-12-07 按原站 remake2.html 源码逐字照搬，
+     注释里那句“文案一字未改”就是它；记录文件
+     ckb-r11-verified-2026-12-07.md 与源码一致，措辞、标点、@编号都以源码为准）：
+     开头总起句 + 7 条，每条引用 @视频1；上传图按 商品→角色→场景 顺序编号
+     @图片1/@图片2/@图片3（与流水线提交图的顺序一致，见 pipeline.buildSegmentInputs）。
+     注意源码里的原样写法不要“修正”：第 2 条替换句末尾是“改。”、第 3 条
+     自动匹配是“类似的的背景场景”、标签自带一个空格（“@图片1 ”），都是原站原样。 */
+  function buildR11Prompt() {
+    var s = r11.set, n = 0, tag = {};
+    /* v7.10：多图逐张编号（商品图在前、角色图在后、场景图最后），
+       只编当前线路实际带的图（r11EffectiveUps 截取口径与提交一致）；
+       单张时文案与原站逐字一致，多张时并列引用全部编号。 */
+    var eff = r11EffectiveUps();
+    ['product', 'person', 'scene'].forEach(function (key) {
+      if (eff[key].length) tag[key] = eff[key].map(function () { return '@图片' + (++n) + ' '; }).join('、');
+    });
+    var L = [];
+    L.push('严格编辑@视频1 ，完全保留@视频1 里的角色动作/运镜路径/镜头角度/卡点节奏不变。');
+    L.push('');
+    if (tag.product) L.push('1.将@视频1 里角色所展示介绍的商品100%完全替换为' + tag.product + '。');
+    else L.push('1.完全100%保持@视频1 里展示介绍的商品外观(包括颜色/尺寸/材质/形状/朝向/位置等)、展示/介绍动作不变。');
+    if (tag.person) L.push('2.将@视频1 里的主体角色(的人物或动物)替换为' + tag.person + '，完全使用' + tag.person + '里的人物或动物等角色外貌(包括五官/服装/配饰/肤色等)，根据时间线将替换后的角色' + tag.person + '复用@视频1 里主体角色的动作(包括动作幅度/朝向/比例/站位/表情/情绪/眼神等)改。');
+    else if (!r11IsLong() && s.person === 'auto') L.push('2.根据@视频1 里出境的人物或动物等主体角色，重新匹配替换相似的角色(年龄/性别/身高/身形/肤色/毛发/人种/国家要相同)。');
+    else L.push('2.完全100%保持@视频1 里的人物或动物等角色不变(包括五官/服装/配饰/肤色/动作幅度/朝向/比例/站位/表情/情绪/眼神等，无角色出境可忽略)。');
+    if (tag.scene) L.push('3.将视频中除角色和商品以外的全部背景环境彻底抹除并完全替换为' + tag.scene + '中的空间背景场景。');
+    else if (s.scene === 'auto') L.push('3.根据时间线将视频里的场景背景更换为和@视频1 里类似的的背景场景。');
+    else L.push('3.完全100%保持@视频1 里的背景场景不变。');
+    if (!r11IsLong() && s.voice === 'auto') L.push('4.将视频里的人声音色更换成和@视频1 里不同的音色，并复用@视频1 中的口型、台词、语种、语速、情绪及停顿节奏，仅更换视频的人物说话的人声音色。');
+    else L.push('4.完全100%保持@视频1 里的人物音色、口型、语速、情绪及环境音/特效音不变。');
+    if (s.dialogue === 'modify') L.push('5.将@视频1 里人物的口播台词修改为“' + String(r11.dialogueNew || '').trim() + '”。');
+    else L.push('5.完全100%保持@视频1 里的人物对白台词不变。');
+    L.push(s.subtitle === 'remove' ? '6.将视频里的所有对白字幕、文字字幕、花字贴纸全部彻底清除，视频里不要出现任何对白字幕、文字字幕、花字贴纸。' : '6.完全100%保持@视频1 里的对白字幕、文字字幕、花字贴纸不变。');
+    L.push(s.watermark === 'remove' ? '7.将视频里的所有水印、Logo、台标及角标全部彻底清除，视频里不要出现任何水印、Logo、台标及角标。' : '7.完全100%保持@视频1 里的水印、Logo、台标及角标不变。');
+    L.push(s.bgm === 'remove' ? '8.将视频里的背景音乐(BGM)全部去除，仅保留人物说话人声与自然环境音。' : '8.完全100%保持@视频1 里的背景音乐(BGM)不变。');
+    return L.join('\n');
+  }
+  /* 提示词编辑器是富文本框（原站同款）：@视频1 / @图片N / @商品图等
+     @ 引用显示为红色。手动改过提示词后，切换设置不再自动覆盖（原站
+     isPromptEdited 同款行为），点“重置为自动组合”才重新生成。 */
+  var r11PromptEdited = false;
+  function r11PromptHtml(text) {
+    return esc(text || '').replace(/@(?:视频1|图片\d+|商品图|角色图|场景图|对标视频)/g, function (m) { return '<span class="at-hl">' + m + '</span>'; }).replace(/\n/g, '<br>');
+  }
+  function r11PromptText() {
+    var el = $('r11Prompt');
+    if (!el) return '';
+    return (el.innerText !== undefined ? el.innerText : el.textContent || '').replace(/\u00a0/g, ' ');
+  }
+  function setR11Prompt(text) {
+    var el = $('r11Prompt');
+    if (el) el.innerHTML = r11PromptHtml(text);
+  }
+  function insertR11Mention(text) {
+    var el = $('r11Prompt');
+    if (!el) return;
+    el.focus();
+    var sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      var range = sel.getRangeAt(0);
+      if (el.contains(range.commonAncestorContainer) || range.commonAncestorContainer === el) {
+        range.deleteFromDocument();
+        var sp = document.createElement('span');
+        sp.className = 'at-hl';
+        sp.textContent = text;
+        range.insertNode(sp);
+        range.setStartAfter(sp);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        r11PromptEdited = true;
+        return;
+      }
+    }
+    setR11Prompt(r11PromptText() + (r11PromptText() ? ' ' : '') + text + ' ');
+    r11PromptEdited = true;
+  }
+
+  /* ================= 导航 ================= */
+  var VIEW_PANELS = { home: 'homePanel', gen: 'genPanel', tpl: 'tplPanel', prod: 'prodPanel', frame: 'framePanel', enh: 'enhPanel', rev: 'revPanel', edit: 'editPanel', extend: 'extendPanel', swap: 'swapPanel', wm: 'wmPanel', sub: 'subPanel', pubtpl: 'pubtplPanel', tplmgr: 'tplmgrPanel', funds: 'fundsPanel', power: 'powerPanel', videos: 'vmPanel' };
+  function showView(v) {
+    Object.keys(VIEW_PANELS).forEach(function (k) {
+      var el = $(VIEW_PANELS[k]);
+      if (el) el.classList.toggle('hidden', k !== v);
+    });
+    var r11p = $('r11Panel');
+    if (r11p) r11p.classList.toggle('hidden', v !== 'r11');
+    view = v;
+    /* live 原站同款：1:1 页整页不滚动，只有中间表单列内部滚动（见 styles.css
+       body.r11-active 一组规则；窄屏 <1151px 时恢复整页滚动）。 */
+    document.body.classList.toggle('r11-active', v === 'r11');
+    document.body.classList.toggle('home-active', v === 'home');
+  }
+  function setSideActive(name) {
+    document.querySelectorAll('[data-nav]').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-nav') === name); });
+  }
+  function navTo(name) {
+    userNavigated = true;
+    if (name === 'r11') {
+      showView('r11'); setSideActive('r11'); renderR11Cost(); renderR11Tasks();
+      if (!r11.line) setTimeout(function () { if (view === 'r11' && !r11.line) openR11LineDialog(); }, 400);
+      return;
+    }
+    if (name === 'videos' || name === 'tasks') { showView('videos'); setSideActive('videos'); renderVm(); return; }
+    if (name === 'tplmgr') { showView('tplmgr'); setSideActive('tplmgr'); renderTplMgr(); return; }
+    if (name === 'funds') { showView('funds'); setSideActive('funds'); renderFunds(); return; }
+    if (name === 'tpl') { showView('tpl'); setSideActive('tpl'); renderTplWall(); return; }
+    if (name === 'gen') { showView('gen'); setSideActive('gen'); renderGenFee(); renderModList('gen'); return; }
+    if (name === 'prod') { showView('prod'); setSideActive('prod'); renderProdFee(); renderModList('prod'); return; }
+    if (name === 'frame') { showView('frame'); setSideActive('frame'); renderFrameFee(); renderModList('frame'); return; }
+    if (name === 'enh') { showView('enh'); setSideActive('enh'); renderEnhList(); renderModList('enh'); return; }
+    if (name === 'rev') { showView('rev'); setSideActive('rev'); renderModList('rev'); return; }
+    if (name === 'edit') { showView('edit'); setSideActive('edit'); renderEditFee(); return; }
+    if (name === 'extend') { showView('extend'); setSideActive('extend'); renderExtFee(); return; }
+    if (name === 'swap' || name === 'wm' || name === 'sub') { showView(name); setSideActive(name); renderToolState(name); renderModList(name); return; }
+    if (name === 'pubtpl') { showView('pubtpl'); setSideActive('pubtpl'); return; }
+    if (name === 'power') { showView('power'); setSideActive('power'); return; }
+    showView('home'); setSideActive('home'); syncSdModel(); sdRenderMats();
+  }
+  /* ================= zzai 登录 / 平台总余额 =================
+   * v7.13.9：顶栏 z/沧/漫、资金页、配置弹窗一律显示平台总余额
+   * （系统访问令牌+用户ID 调 /api/user/self，账户 quota 换算）。
+   * sk- 生成 key 只管生成，key 额度不再冒充总余额，也不再显示“无限”；
+   * 没填账户令牌显示“填令牌”，点开配置引导填写。 */
+  var ACCOUNT_FAMS = [
+    { key: 'zzai', ch: 'z', name: 'zzai' },
+    { key: 'cangyuan', ch: '沧', name: '沧元' },
+    { key: 'manxiaobai', ch: '漫', name: '漫小白' }
+  ];
+  function accountAccessInfo(provider) {
+    var info = settings.accountAccess && settings.accountAccess[provider];
+    return info || { has: false, masked: '', userId: '' };
+  }
+  function accountFamName(provider) {
+    for (var i = 0; i < ACCOUNT_FAMS.length; i++) if (ACCOUNT_FAMS[i].key === provider) return ACCOUNT_FAMS[i].name;
+    return provider;
+  }
+  /* 一家总余额的完整说法（资金页/弹窗用）：未填令牌、读取中、上次成功
+     （刷新失败保留旧数字时明示是上次的）、失效/未取到带真实原因。 */
+  function accountBalanceText(provider) {
+    var name = accountFamName(provider);
+    var st = accountBalances[provider];
+    if (!accountAccessInfo(provider).has) return '未填令牌（在配置弹窗“平台总余额”区填' + name + '系统访问令牌+用户ID后显示）';
+    if (st.balance !== null && st.balance !== undefined) {
+      return money(st.balance) + (st.stale ? '（上次成功读到的，刚才刷新失败：' + (st.note || '未知原因') + '）' : '');
+    }
+    if (balanceLoading) return '读取中…';
+    return '未取到（' + (st.note || '还没读到，点刷新重读') + '）';
+  }
+  function balanceSummaryText() {
+    return ACCOUNT_FAMS.map(function (fam) {
+      var st = accountBalances[fam.key];
+      var val;
+      if (!accountAccessInfo(fam.key).has) val = '未填令牌';
+      else if (st.balance !== null && st.balance !== undefined) val = money(st.balance) + (st.stale ? '（上次）' : '');
+      else if (st.invalid) val = '令牌失效或用户ID不对';
+      else val = '未取到（' + (st.note || '未知原因') + '）';
+      return fam.name + '总余额 ' + val;
+    }).join(' · ');
+  }
+  function renderFundsBalances() {
+    var el = $('fundsBalances');
+    if (!el) return;
+    el.textContent = ACCOUNT_FAMS.map(function (fam) {
+      return fam.name + '平台总余额：' + accountBalanceText(fam.key);
+    }).join('；') + '。顶栏 z / 沧 / 漫 三格显示同一组总余额，点刷新按钮重读；总余额用系统访问令牌+用户ID读取（不是 sk- 生成 key，生成 key 读不到总余额）。';
+  }
+  function renderZzaiState() {
+    var pill = $('apiPillBtn'), dot = $('apiDot'), txt = $('apiPillText');
+    var balBox = $('topBalances'), refBtn = $('topRefreshBalBtn');
+    if (!pill) return;
+    var providerReady = ['cangyuanVideo', 'cangyuanSmart', 'manxiaobaiSeedance', 'manxiaobaiVideo', 'liangzi86318'].some(function (k) {
+      return settings.providerKeys && settings.providerKeys[k] && settings.providerKeys[k].has;
+    }) || settings.hasCangyuanKey;
+    if (dot) dot.classList.toggle('ok', !!(settings.hasKey || providerReady));
+    if (txt) txt.textContent = settings.hasKey ? 'API Key：zzai 已配置 ✓' : (providerReady ? 'API Key：外部线路已配置（zzai 未配置）' : 'API Key：未配置（点此配置）');
+    if (balBox) {
+      // 三张小卡片：彩色圆点+首字 z/沧/漫+平台总余额；没填账户令牌显示
+      // “填令牌”点开配置，失效点开配置改令牌，正常点卡或刷新按钮重读。
+      balBox.innerHTML = '';
+      ACCOUNT_FAMS.forEach(function (fam) {
+        var has = !!accountAccessInfo(fam.key).has;
+        var st = accountBalances[fam.key];
+        var val, state, detail;
+        if (!has) {
+          val = '填令牌'; state = 'is-empty';
+          detail = '还没填' + fam.name + '系统访问令牌+用户ID，填好后这里显示' + fam.name + '平台总余额（不是 sk- 生成 key，生成 key 读不到总余额）。点击打开配置。';
+        } else if (st.balance !== null && st.balance !== undefined) {
+          val = money(st.balance) + (st.stale ? '（上次）' : '');
+          state = st.stale ? 'is-warn' : 'is-ok';
+          detail = fam.name + '平台总余额 ' + money(st.balance) + '（人民币，账户额度换算）'
+            + (st.stale ? '。这是上次成功读到的数字，刚才刷新失败：' + (st.note || '未知原因') + '。点卡片或刷新按钮重试，令牌失效就点开配置重新生成。' : '。重新读取点卡片或旁边刷新按钮。');
+        } else if (st.invalid) {
+          val = '失效'; state = 'is-bad';
+          detail = fam.name + '平台总余额未取到。原因：' + (st.note || '令牌失效或用户ID不对') + '。点击打开配置核对/重新生成令牌。';
+        } else if (balanceLoading) {
+          val = '读取中…'; state = 'is-warn';
+          detail = '正在读取' + fam.name + '平台总余额…';
+        } else {
+          val = '未取到'; state = 'is-warn';
+          detail = fam.name + '平台总余额未取到。原因：' + (st.note || '还没读到') + '。点卡片或刷新按钮重试。';
+        }
+        var b = document.createElement('button');
+        b.type = 'button'; b.className = 'bal-seg ' + state; b.setAttribute('data-bal-family', fam.key);
+        b.title = detail;
+        b.setAttribute('aria-label', fam.name + '平台总余额：' + val);
+        b.innerHTML = '<span class="bal-dot" aria-hidden="true"></span><span class="bal-char">' + esc(fam.ch) + '</span><span class="bal-val">' + esc(val) + '</span>';
+        b.addEventListener('click', function () {
+          if (!has || st.invalid) openZzaiDialog(true);
+          else refreshBalance(false);
+        });
+        balBox.appendChild(b);
+      });
+    }
+    if (refBtn) { refBtn.classList.remove('hidden'); refBtn.classList.toggle('loading', !!balanceLoading); refBtn.disabled = !!balanceLoading; }
+    renderFundsBalances();
+    clearEstFailures(); // key/余额状态变了，旧的预估失败缓存作废，下次渲染重新预估
+    if (typeof view !== 'undefined' && view === 'r11') renderR11Cost();
+  }
+  /* 刷新三家平台总余额：没填令牌的家直接标未填（主进程不发请求）；
+     刷新失败但之前成功过，保留上次数字并标 stale 明示；鉴权失败标失效。 */
+  async function refreshBalance(silent) {
+    if (balanceLoading) return;
+    var seq = balanceRefreshSeq;
+    balanceLoading = true;
+    renderZzaiState();
+    renderAccountAccessBoxes();
+    try {
+      var r = await window.api.getAccountBalances();
+      if (seq !== balanceRefreshSeq) return; // 刷新期间令牌已保存/清除，旧结果作废
+      var balances = (r && r.balances) || {};
+      ACCOUNT_FAMS.forEach(function (fam) {
+        var st = accountBalances[fam.key];
+        var item = balances[fam.key];
+        if (!accountAccessInfo(fam.key).has || (item && item.reason === 'no-token')) {
+          st.balance = null; st.used = null; st.stale = false; st.invalid = false; st.note = '未填令牌';
+          return;
+        }
+        if (item && item.ok && isFinite(Number(item.balance))) {
+          st.balance = Number(item.balance);
+          st.used = item.used === null || item.used === undefined ? null : Number(item.used);
+          st.stale = false; st.invalid = false; st.note = '';
+          return;
+        }
+        var err = (item && item.error) || '接口未返回平台总余额';
+        if (typeof check429 === 'function') check429(fam.key, err);
+        st.invalid = !!(item && item.reason === 'auth');
+        st.note = err;
+        if (st.balance !== null && st.balance !== undefined) st.stale = true;
+      });
+    } catch (e) {
+      var msg = (e && e.message) || '网络错误';
+      ACCOUNT_FAMS.forEach(function (fam) {
+        var st = accountBalances[fam.key];
+        if (!accountAccessInfo(fam.key).has) { st.balance = null; st.note = '未填令牌'; return; }
+        st.note = msg;
+        if (st.balance !== null && st.balance !== undefined) st.stale = true;
+      });
+    } finally {
+      balanceLoading = false;
+      renderZzaiState();
+      renderZzaiDialog();
+      renderAccountAccessBoxes();
+    }
+    if (!silent) toast('平台总余额：' + balanceSummaryText())
