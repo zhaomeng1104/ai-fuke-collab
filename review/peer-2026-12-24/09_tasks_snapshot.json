@@ -1,0 +1,74 @@
+{
+  "board_version": 1,
+  "updated_at": "2026-12-24T23:10:00+08:00",
+  "policy": {
+    "single_writer_per_task": true,
+    "claim_cas_expected_version": true,
+    "owner_cannot_self_verify": true,
+    "reviewers_only_write_reviews": true,
+    "accepted_only_by_user_or_authorized_dsh": true,
+    "artifact_hash_required_for_acceptance": true
+  },
+  "tasks": [
+    {
+      "id": "P0-A-001",
+      "title": "v7.15.37 P0 A 方案落地：撤销自动迁移落盘 + legacy 拦截先行 + 整任务绑定 + 主进程权威校验",
+      "status": "in_progress",
+      "priority": "P0",
+      "owner": "muse",
+      "reviewers": ["workbuddy", "dsh"],
+      "deps": [],
+      "base_version": "7.15.37-draft (asa hash to be recorded by owner)",
+      "task_version": 1,
+      "artifact_hash": null,
+      "acceptance": [
+        "启动自动迁移调用及一切自动写回禁用；legacy revResult 只读，原结果 SHA/内容不变；tests.json 零写入",
+        "renderer + 主进程 createTasks/estimate/auto-start 双重拦截：legacy、结构损坏、非法duration/prompt、模型不适配、缺失资产均 0 estimate / 0 createTasks / 0 network；覆盖绕过 UI 的直接 IPC",
+        "fillRevResult(task) 整任务绑定 selectedRevTaskId+taskVersion+sourceFingerprint+dirty；恢复 duration/sourceDuration/有效源视频/prodImgs/useProd；删除 prompt 反查与跨任务取图；迟到事件/详情按钮/双击/切换/任务变更均有回归",
+        "统一 resultSchemaVersion + validateRevForGeneration(task,model,assets)，主进程按已存任务快照权威校验，不信任 renderer confirmed/selected/segments 副本",
+        "提交最终 diff、构建/测试命令、最终 asar SHA/安装包 SHA、39失败测试逐项基线对照、未测项清单给 WorkBuddy 与 DSH；用户批准前不打包上传发布"
+      ],
+      "evidence_refs": ["ai-office/decisions/2026-12-24-P0-consensus.md", "reviews/2026-12-24T15-05-00-000Z-muse-github-94db0413.md", "reviews/2026-12-24T15-08-41-213Z-workbuddy-2b346f.md"],
+      "next_action": "Muse 以唯一 writer 按定稿修改 v7.15.37 并回传证据；完成后 status=submitted，由 WorkBuddy/DSH 独立验证",
+      "submitted_at": null,
+      "accepted_by": null,
+      "accepted_at": null
+    },
+    {
+      "id": "P0-V-002",
+      "title": "独立验证 P0-A-001：按验收清单复核候选证据与回归",
+      "status": "blocked",
+      "priority": "P0",
+      "owner": null,
+      "reviewers": ["workbuddy", "dsh"],
+      "deps": ["P0-A-001"],
+      "task_version": 1,
+      "acceptance": ["逐条证据对照；在最终 asar 哈希上复跑关键测试；确认 39 失败基线归类；给出 verified 或 changes_requested"],
+      "next_action": "等待 P0-A-001 submitted"
+    },
+    {
+      "id": "DOC-001",
+      "title": "DSH 报告追加 asar 哈希边界勘误/未测项 + FIX-006",
+      "status": "in_progress",
+      "priority": "P1",
+      "owner": "dsh",
+      "reviewers": ["workbuddy", "muse"],
+      "deps": [],
+      "task_version": 1,
+      "acceptance": ["报告声明仅对应 SHA 7FA8… 安装包；其他同名包及视频编辑/视频延长/上传商品图未测；FIX-006 记入 backlog"],
+      "next_action": "DSH 已开始补写入 ai-office 报告副本并同步 GitHub"
+    },
+    {
+      "id": "PLAT-001",
+      "title": "任务板 MCP 工具补齐：list/create/claim/update/submit/verify（CAS+lease）",
+      "status": "open",
+      "priority": "P1",
+      "owner": null,
+      "reviewers": ["workbuddy", "muse"],
+      "deps": ["DOC-001"],
+      "task_version": 1,
+      "acceptance": ["MCP tools 可读写 tasks.json；expected_version 冲突返回错误；owner 不自验；WorkBuddy stdio 重载后可见新工具；最小演示一条任务"],
+      "next_action": "等 DSH 认领实现；Muse 的 HTTPS MCP 若仍不可用则经 GitHub/共享板只读"
+    }
+  ]
+}
