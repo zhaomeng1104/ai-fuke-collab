@@ -1,0 +1,512 @@
+ning = false;
+  function enqueueAutoStart(ids) {
+    (ids || []).forEach(function (id) { if (id && autoQueue.indexOf(id) < 0) autoQueue.push(id); });
+    drainAutoStart();
+  }
+  async function drainAutoStart() {
+    if (autoDraining) return;
+    autoDraining = true;
+    try {
+      while (autoQueue.length) {
+        var id = autoQueue[0];
+        var t = null;
+        for (var i = 0; i < tasks.length; i++) if (tasks[i].id === id) { t = tasks[i]; break; }
+        if (!t) break; // 任务还没合并进本地列表（task:changed 在路上），等它到了再触发 drain
+        if (t.status === 'done' || t.status === 'failed' || t.status === 'running' || (t.outputPath && t.outputExists !== false)) { autoQueue.shift(); continue; } // 成片已在本机不再启动，防重复提交扣费
+        var runningTasks = tasks.filter(function (x) { return x.status === 'running'; });
+        var isExternalTask = function (x) { return x.kind === 'swap' || isExternalModel(getModel(x.modelKey)); };
+        var isExt = isExternalTask(t);
+        if (runningTasks.length >= (settings.taskConcurrency || 20)) break; // 满任务并发先排队，有任务完成再 drain 自动启动
+        autoQueue.shift();
+        var n = await startTaskIds([id]);
+        if (!n) {
+          var t2 = null;
+          for (var j = 0; j < tasks.length; j++) if (tasks[j].id === id) { t2 = tasks[j]; break; }
+          if (t2 && t2.status === 'waiting') { autoQueue.unshift(id); break; } // 启动失败，等下次触发再试
+        }
+      }
+    } finally { autoDraining = false; }
+  }
+  var startInFlight = {};
+  var downloadInFlight = {};
+  async function startTaskIds(ids) {
+    var started = 0;
+    for (var i = 0; i < ids.length; i++) {
+      var t = tasks.find(function (x) { return x.id === ids[i]; });
+      /* 成片文件已在本机（状态可能停在 waiting/failed）绝不重提；
+         同 id 启动请求在途时连点开始/重试不重复发 IPC。 */
+      if (!t || t.status === 'running' || t.status === 'done' || (t.outputPath && t.outputExists !== false) || startInFlight[ids[i]]) continue;
+      startInFlight[ids[i]] = true;
+      try {
+        var r = await window.api.startTask(ids[i]);
+        if (!r.ok) { toast(r.error || '开始失败'); break; }
+      if (r.queued) toast('已排队（第 ' + (r.position || 1) + ' 位），有空位自动开始');
+        started++;
+      } catch (e) { toast('开始失败：' + ((e && e.message) || e)); break; }
+      finally { delete startInFlight[ids[i]]; }
+    }
+    return started;
+  }
+
+  /* ================= 事件绑定 ================= */
+
+  /* ================= 超级编导（首页，2026-12-17 同步） ================= */
+  var SD_TEXT = {
+    prod: { mat: '商品素材', add: '添加素材', name: '商品名称', ph: '例：挂脖风扇USB充电静音便携式小风扇',
+      hint: '建议包含核心品名、材质与关键属性，方便编导与语音识别精准捕捉关键词',
+      plain: '请直接用大白话描述您的想法和需求，不需要专业术语，AI将会结合您的产品为您创作符合您想法和需求的提示词，一键出片\n\n示例：我想做一个夏天情侣日常的小剧情，整体要真实接地气，就像平时生活里真实发生的一样，不要那种假假的广告感，也不要出现字幕和文字。主角是一对二十多岁的年轻情侣，女生扎着马尾穿清爽夏装，男生穿简单T恤。一开始在闷热的房间里，女生刚化好妆准备出门约会，热得额头冒汗一直拿纸巾擦，烦得直抱怨天太热不想去了。这时男生笑着把挂脖风扇给她戴上打开，女生本来还有点嫌弃，担心戴着重、声音吵或者会卷头发，结果一打开凉风把碎发都吹动了，而且几乎没什么噪音，她表情一下子从烦躁变成惊喜。接着两人出门顶着大太阳逛街，女生戴着它一边喝冰饮一边逛，完全解放双手，顺手调大风力，边走边夸这风扇轻便不累脖子、无叶不卡头发、逛一整天都有电。最后女生开心挽着男生自然收尾，像跟朋友真心安利一样。整体对话要自然有情绪起伏，节奏紧凑别拖沓，声音保留真实人声和轻微环境音就好，不用加吵闹的背景音乐。',
+      missMat: '请先上传至少 1 张商品图片', missName: '请先填写商品名称' },
+    factory: { mat: '工厂 / 门店实拍素材', add: '添加实拍', name: '工厂 / 门店名称', ph: '例：XX五金制品厂 / XX服装批发档口',
+      hint: '建议包含行业类型、核心特色或所在城市商圈，方便编导精准打造实景探访脚本',
+      plain: '请直接用大白话描述您的想法和需求，不需要专业术语，AI将会结合您的工厂/门店为您创作符合您想法和需求的提示词，一键出片\n\n示例：我想做一个工厂实拍探访的小视频，整体要真实接地气，就像老板亲自带客户进厂看货一样，不要那种假假的广告感，也不要出现字幕和文字。开头先拍工厂大门和招牌，镜头跟着老板走进车间，一排排机器正在运转，工人熟练地操作、打包，货架上整齐码着成品。老板边走边介绍：咱们是源头工厂，做了十多年，原料都是自己把控，质检一道一道过，批发价直接给到客户，中间没有经销商加价。接着特写拍产品细节和打包发货区，一箱箱货装上车，强调现货充足、当天就能发。最后老板站在车间里对着镜头说：想拿货的直接来厂里看，量大价更优，支持贴牌定制。整体对话要自然有底气，节奏紧凑别拖沓，声音保留真实人声和轻微机器环境音就好，不用加吵闹的背景音乐。',
+      missMat: '请先上传至少 1 张工厂 / 门店实拍素材图片', missName: '请先填写工厂 / 门店名称' }
+  };
+  function sdThumbHtml(f, kind, i) {
+    var del = '<b data-sd-del="' + kind + ':' + i + '" title="移除">×</b>';
+    if (kind === 'audio') return '<span class="chip">' + esc(f.name) + ' ' + del + '</span>';
+    return '<span class="chip"><img src="' + esc(fileUrl(f.path)) + '" alt="">' + esc(f.name) + ' ' + del + '</span>';
+  }
+  function sdRenderMats() {
+    var box = $('sdMatThumbs');
+    if (box) {
+      var html = sdState.imgs.map(function (f, i) { return sdThumbHtml(f, 'img', i); }).join('');
+      if (sdState.audio) html += sdThumbHtml(sdState.audio, 'audio', 0);
+      box.innerHTML = html;
+    }
+    var pb = $('sdPersonThumbs');
+    if (pb) pb.innerHTML = sdState.person ? sdThumbHtml(sdState.person, 'person', 0) : '';
+    var sb = $('sdSceneThumbs');
+    if (sb) sb.innerHTML = sdState.scene ? sdThumbHtml(sdState.scene, 'scene', 0) : '';
+    var q = $('sdQuota');
+    if (q) q.textContent = '剩' + Math.max(0, 9 - sdState.imgs.length) + '图0视' + (sdState.audio ? 0 : 1) + '音';
+    var gen = $('sdGenBtn');
+    if (gen) gen.title = sdState.imgs.length ? '生成提示词' : SD_TEXT[sdState.mode].missMat;
+  }
+  function sdSetMode(mode) {
+    sdState.mode = mode === 'factory' ? 'factory' : 'prod';
+    var t = SD_TEXT[sdState.mode];
+    document.querySelectorAll('[data-sd-mode]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-sd-mode') === sdState.mode);
+    });
+    var set = function (id, txt) { var el = $(id); if (el) el.textContent = txt; };
+    set('sdMatLab', t.mat); set('sdMatAddLab', t.add); set('sdNameLab', t.name); set('sdNameHint', t.hint);
+    var name = $('sdName'); if (name) name.placeholder = t.ph;
+    var plainEl = $('sdPlain'); if (plainEl) plainEl.placeholder = t.plain;
+    sdRenderMats();
+  }
+  function sdDurNow() {
+    if (sdState.lenMode === 'long') return Math.max(46, Math.min(165, parseInt((($('sdDurLong') || {}).value), 10) || 46));
+    return parseInt((($('sdDur') || {}).value), 10) || 30;
+  }
+  function sdSetLenMode(mode) {
+    sdState.lenMode = mode === 'long' ? 'long' : 'short';
+    document.querySelectorAll('[data-sd-len]').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-sd-len') === sdState.lenMode); });
+    var dw = $('sdDurWrap'), lw = $('sdDurLongWrap');
+    if (dw) dw.classList.toggle('hidden', sdState.lenMode === 'long');
+    if (lw) lw.classList.toggle('hidden', sdState.lenMode !== 'long');
+    if (sdState.lenMode === 'long') {
+      var r = $('sdRatio'); if (r) r.value = '9:16';
+      modRes.sd = '480P';
+      var lv = $('sdDurLongVal'); if (lv) lv.textContent = sdDurNow() + 's';
+    } else { modRes.sd = '720P'; }
+    syncSdModel();
+  }
+  function syncSdModel() {
+    syncModelField('sd');
+    var m = getModel(modSel.sd);
+    var durSel = $('sdDur');
+    if (durSel) {
+      if (!durSel.options.length) {
+        var opts = '';
+        for (var d = 5; d <= 30; d++) opts += '<option value="' + d + '"' + (d === 30 ? ' selected' : '') + '>' + d + 's</option>';
+        durSel.innerHTML = opts;
+      }
+      var dur = sdDurNow();
+      var notes = [];
+      if (sdState.lenMode === 'long') {
+        var lplan = longSegPlan(m, dur);
+        notes.push(longNoteText(m, dur, lplan.cost));
+      } else if (!isExternalModel(m)) {
+        var clamped = Math.max(m.secondsMin, Math.min(m.secondsMax, dur));
+        if (m.secondsAllowed && m.secondsAllowed.indexOf(String(clamped)) === -1) {
+          clamped = Number(m.secondsAllowed[m.secondsAllowed.length - 1]);
+        }
+        if (clamped !== dur) { durSel.value = String(clamped); notes.push('时长已按 ' + m.name + ' 支持范围改为 ' + clamped + ' 秒'); }
+      } else if (m.segmentSeconds && dur > m.segmentSeconds) {
+        var plan = externalPlan(m, dur);
+        notes.push(m.name + ' 将自动分段拼接：' + plan.count + ' 段（' + plan.segmentSeconds.join('+') + ' 秒），预计 ¥' + plan.cost.toFixed(2));
+      }
+      var resSel = $('sdRes');
+      if (resSel) {
+        /* 画质档位顺序固定升序 480P/720P/768P/1080P；长视频统一480/720/1080默认480 */
+        var resOpts = sdState.lenMode === 'long' ? ['480P', '720P', '1080P']
+          : (m.resolutions || ['720P']).slice().sort(function (a, b) { return parseInt(a, 10) - parseInt(b, 10); });
+        var curOpts = Array.prototype.map.call(resSel.options, function (o) { return o.value; }).join(',');
+        if (curOpts !== resOpts.join(',')) resSel.innerHTML = resOpts.map(function (r) { return '<option>' + r + '</option>'; }).join('');
+        var want = modRes.sd || (sdState.lenMode === 'long' ? '480P' : '720P');
+        if (resOpts.indexOf(want) === -1) want = resOpts[0];
+        if (sdState.lenMode !== 'long' && m.resolutions.indexOf(want) === -1) {
+          want = m.resolutions.slice().sort(function (a, b) { return parseInt(a, 10) - parseInt(b, 10); })[0];
+          notes.push('画质已按 ' + m.name + ' 支持范围改为 ' + want);
+        }
+        if (sdState.lenMode === 'long' && m.resolutions.indexOf(want) === -1) notes.push(m.name + ' 没有 ' + want + ' 档，实际按 ' + m.resolutions[0] + ' 生成计价');
+        modRes.sd = want;
+        resSel.value = want;
+      }
+      var note = $('sdClampNote');
+      if (note) { note.textContent = notes.join('；'); note.classList.toggle('hidden', !notes.length); }
+    }
+    var face = $('sdFaceTag');
+    if (face) { face.textContent = modelSupportsFace(m) ? '支持人脸' : '不支持人脸'; face.classList.toggle('blue', modelSupportsFace(m)); }
+    /* 费用实价（v7.13.5）：AI 编导写脚本约 ¥0.01（zzai 聊天按 token 实扣、
+       以账单为准，无 key/失败回落本机模板不扣费）；一键出片按所选线路实价
+       ——外部线本地精确价（默认沧元 Muse Video 2.0 30 秒 ¥1.80），zzai 线
+       走预估接口，没估出不编数字。改模型/时长/画质/比例实时重算。 */
+    var sdDurNowV = sdDurNow();
+    var sdResNow = ($('sdRes') || {}).value || modRes.sd || '720P';
+    var sdRatioNow = ($('sdRatio') || {}).value || '9:16';
+    var sdPlan = sdState.lenMode === 'long' ? null : externalPlan(m, sdDurNowV);
+    var shootText, sdEstEntry = null;
+    if (sdPlan) shootText = '¥' + sdPlan.cost.toFixed(2);
+    else {
+      sdEstEntry = sdState.lenMode === 'long' ? longFeeEst('sd', m, sdDurNowV, sdResNow, sdRatioNow) : requestUnitEst('sd', { modelKey: m.key, seconds: sdDurNowV, res: sdResNow, ratio: sdRatioNow, prompt: estPromptFor('sd') });
+      shootText = sdEstEntry.state === 'ok' ? unitFeeText(sdEstEntry)
+        : (sdEstEntry.state === 'pending' ? '正在预估…' : (sdEstEntry.noKey ? '配置 zzai key 后显示' : '预估暂不可用'));
+    }
+    var sdRange = null;
+    var fee = $('sdFee');
+    if (fee) {
+      // 与网页版一致：编导费直接加到出片里，小胶囊只显示总价（默认 ¥1.81）；
+      // 区间价（约 ¥低–¥高）两端各加编导费，不能误显“待预估”
+      sdRange = rangeOf(sdEstEntry);
+      if (sdPlan) fee.textContent = '⚡ 出片 ¥' + (sdPlan.cost + sdDirectorFee()).toFixed(2);
+      else if (sdRange) fee.textContent = '⚡ 出片 约 ¥' + (sdRange.low + sdDirectorFee()).toFixed(2) + '–¥' + (sdRange.high + sdDirectorFee()).toFixed(2);
+      else if (sdEstEntry && sdEstEntry.state === 'ok') fee.textContent = '⚡ 出片 ¥' + (sdEstEntry.amount + sdDirectorFee()).toFixed(2);
+      else if (sdEstEntry && sdEstEntry.state === 'pending') fee.textContent = '⚡ 出片预估中…';
+      else fee.textContent = '⚡ 出片待预估';
+      fee.title = '出片总价已含编导费：' + sdDirectorFeeText() + ' + 出片 ' + shootText + '（' + m.name + ' ' + sdDurNowV + ' 秒 ' + sdResNow + '，失败退款以平台账单为准）';
+    }
+    var sdLn = $('sdLongNote');
+    if (sdLn) {
+      var sdFeeAmt = sdPlan ? sdPlan.cost : (sdEstEntry && sdEstEntry.state === 'ok' ? sdEstEntry.amount : null);
+      sdLn.textContent = sdState.lenMode === 'long' ? longNoteText(m, sdDurNowV, sdFeeAmt) : '';
+      sdLn.classList.toggle('hidden', sdState.lenMode !== 'long');
+    }
+    var shootBtn = $('sdShootBtn');
+    /* v7.15.25 价格统一：按钮与右上胶囊同口径，均为含编导费总价
+       （此前按钮只显出片价 ¥1.80、胶囊含编导费 ¥1.82，差2分像算错） */
+    if (shootBtn) {
+      var sdTotalText = shootText;
+      if (sdPlan) sdTotalText = '¥' + (sdPlan.cost + sdDirectorFee()).toFixed(2);
+      else if (sdRange) sdTotalText = '约 ¥' + (sdRange.low + sdDirectorFee()).toFixed(2) + '–¥' + (sdRange.high + sdDirectorFee()).toFixed(2);
+      else if (sdEstEntry && sdEstEntry.state === 'ok') sdTotalText = '¥' + (sdEstEntry.amount + sdDirectorFee()).toFixed(2);
+      shootBtn.textContent = '一键出片 ' + sdTotalText;
+    }
+    sdRenderMats();
+  }
+  var sdGenerating = false;
+  /* 编导费按 usage 实算（输入 ¥0.941/百万、输出 ¥3.176/百万 token）；没跑过按约 ¥0.01 */
+  var sdDirectorCost = null, sdDirectorUsage = null, sdDirectorFingerprint = '';
+  function sdDirectorFee() { return sdDirectorCost !== null ? sdDirectorCost : 0.01; }
+  function sdDirectorFeeText() { if (sdDirectorCost === 0) return '编导 ¥0.00（未调用 AI，不扣编导费）'; return sdDirectorCost !== null ? ('编导 ¥' + sdDirectorCost.toFixed(2) + '（按 token 实算' + (sdDirectorUsage ? '：输入 ' + sdDirectorUsage.prompt + ' + 输出 ' + sdDirectorUsage.completion + ' token' : '') + '，以 zzai 账单为准）') : '编导约 ¥0.01（按 token 实扣、以账单为准；无 key/失败时回落本机模板拼接不扣费）'; }
+  function sdCostFromUsage(u) { if (!u) return null; var pin = Number(u.prompt_tokens), pout = Number(u.completion_tokens); if (!isFinite(pin) && !isFinite(pout)) return null; pin = isFinite(pin) ? pin : 0; pout = isFinite(pout) ? pout : 0; return { cost: Math.round(((pin * 0.941 + pout * 3.176) / 1000000) * 10000) / 10000, usage: { prompt: pin, completion: pout } }; }
+  async function sdGeneratePrompt() {
+    if (sdGenerating) return false;
+    var t = SD_TEXT[sdState.mode];
+    if (!sdState.imgs.length) { toast(t.missMat); return false; }
+    var name = (($('sdName') || {}).value || '').trim();
+    if (!name) { toast(t.missName); var ne = $('sdName'); if (ne) ne.focus(); return false; }
+    var plain = (($('sdPlain') || {}).value || '').trim();
+    if (!plain) { toast('请先用大白话描述你的需求'); var pe = $('sdPlain'); if (pe) pe.focus(); return false; }
+    var m = getModel(modSel.sd);
+    var dur = sdDurNow();
+    var ratio = ($('sdRatio') || {}).value || '9:16';
+    var res = ($('sdRes') || {}).value || modRes.sd || '720P';
+    var country = ($('sdCountry') || {}).value || '中国';
+    var lang = ($('sdLang') || {}).value || '普通话';
+    /* 本机模板拼接（原逻辑）：AI 成功时作为硬约束草稿传给 AI，
+       无 key / AI 失败时明示并直接用它，不冒充 AI 生成。 */
+    var lines = [];
+    lines.push('生成一条 ' + dur + ' 秒、' + ratio + '、' + res + ' 的' + (sdState.mode === 'factory' ? '工厂/门店探访' : '商品推广') + (sdState.lenMode === 'long' ? '长视频（分段生成拼接，每段只演对应时间段，人物服装场景全程一致）' : '短视频') + '。');
+    lines.push((sdState.mode === 'factory' ? '工厂 / 门店名称：' : '商品名称：') + name);
+    lines.push('目标国家：' + country + '；配音语言：' + lang + '。');
+    lines.push('参考素材：' + sdState.imgs.length + ' 张' + t.mat + '图片，主体外观、包装、标签与参考图完全一致。');
+    if (sdState.person) lines.push('固定人物：出镜人物全程使用参考的固定人物图，同一个人、同一服装。');
+    if (sdState.scene) lines.push('固定场景：全程使用参考的固定场景图，环境保持一致。');
+    if (sdState.audio) lines.push('参考音频：' + sdState.audio.name + '（音频保留进任务字段 directorAudio/refAudios，模型支持音频时带入）。');
+    lines.push('需求描述：' + plain);
+    lines.push('要求：真实接地气，镜头节奏紧凑，人物动作表情自然；口播用' + lang + '，声音保留真实人声和轻微环境音；不要烧录字幕、文字贴纸和水印。');
+    lines.push('目标模型：' + m.name + '。');
+    var draft = lines.join('\n');
+    /* 指纹含完整路径：同名不同文件（换了图）必须重新写脚本，不能复用旧脚本 */
+    var sdFp = [sdState.mode, name, plain, sdState.imgs.map(function (f) { return f.path || f.name; }).join(','), sdState.person ? (sdState.person.path || sdState.person.name) : '', sdState.scene ? (sdState.scene.path || sdState.scene.name) : '', sdState.audio ? (sdState.audio.path || sdState.audio.name) : '', dur, ratio, res, country, lang, m.key, sdState.lenMode].join('|');
+    if (sdDirectorFingerprint && sdFp === sdDirectorFingerprint && (($('sdResultText') || {}).value || '').trim()) {
+      toast('素材和需求没改，脚本已经写好了，不重复调用 AI 编导、不重复扣编导费；改一下需求或素材再点可重新写');
+      return false;
+    }
+    var btn = $('sdGenBtn');
+    var btnText = btn ? btn.textContent : '';
+    sdGenerating = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'AI 看图写脚本中…'; }
+    var r = null, callErr = '';
+    try {
+      if (window.api && window.api.runSdDirector) {
+        r = await window.api.runSdDirector({
+          mode: sdState.mode, name: name, plain: plain, dur: dur, ratio: ratio, res: res,
+          country: country, lang: lang, modelName: m.name, imgCount: sdState.imgs.length,
+          imgPaths: sdState.imgs.map(function (f) { return f.path; }),
+          personPath: sdState.person ? sdState.person.path : '',
+          scenePath: sdState.scene ? sdState.scene.path : '',
+          hasPerson: !!sdState.person, hasScene: !!sdState.scene,
+          audioName: sdState.audio ? sdState.audio.name : '', draft: draft
+        });
+      } else {
+        callErr = '当前版本没有 AI 扩写接口';
+      }
+    } catch (e) { callErr = (e && e.message) || String(e || '未知错误'); }
+    finally {
+      sdGenerating = false;
+      if (btn) { btn.disabled = false; btn.textContent = btnText || '生成提示词'; }
+    }
+    var out = $('sdResultText');
+    var note = $('sdResultNote');
+    if (r && r.ok && String(r.prompt || '').trim()) {
+      sdDirectorFingerprint = sdFp;
+      var sdCu = sdCostFromUsage(r.usage); if (sdCu) { sdDirectorCost = sdCu.cost; sdDirectorUsage = sdCu.usage; } else { sdDirectorCost = null; sdDirectorUsage = null; }
+      if (out) out.value = String(r.prompt).trim();
+      if (note) note.textContent = 'AI 看图生成（' + (r.model || 'qwen/qwen3.8-omni-flash') + '，已传 ' + (r.imgUsed || sdState.imgs.length) + ' 张素材图 image_url，' + sdDirectorFeeText() + '）；点「一键出片」按所选线路实价提交，也可带到视频生成页';
+      toast('脚本已由 AI 看图生成（' + sdDirectorFeeText() + '）；一键出片按所选线路实价提交'); syncSdModel();
+    } else {
+      sdDirectorCost = 0; sdDirectorUsage = null; sdDirectorFingerprint = ''; // 回落模板没扣编导费，总价不加 ¥0.01；清指纹允许重试 AI
+      if (out) out.value = draft;
+      var why = (r && r.reason === 'no-key')
+        ? '未配置 zzai key，未调用 AI'
+        : 'AI 扩写失败：' + String(callErr || (r && r.error) || '未知错误').slice(0, 120);
+      if (note) note.textContent = '模板拼接（' + why + '，已回落本机模板，不是 AI 生成）；配置 zzai key 后可 AI 扩写，不直接生成视频';
+      toast('已用模板拼接生成提示词（' + why + '）'); syncSdModel();
+    }
+    var box = $('sdResult');
+    if (box) { box.classList.remove('hidden'); box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    /* v7.15.25 长提示词多行重叠修复：隐藏状态赋值后显示，Chromium 文本域
+       偶发不重绘导致行重叠。显示后回顶并强制重排触发重绘。 */
+    if (out) { out.scrollTop = 0; void out.offsetHeight; out.style.display = 'none'; void out.offsetHeight; out.style.display = ''; out.scrollTop = 0; }
+    return true;
+  }
+
+  /* 超级编导一键出片（与网页版对齐）：按当前脚本/提示词直接提交所选模型，
+     进视频管理/任务列表，不再必须先带到视频生成页。费用：外部线按段精确价，
+     zzai 模型按预估（没估出记 null 按实际扣费，不编数字）。 */
+  async function sdShoot() {
+    var m = getModel(modSel.sd);
+    /* 先验出片 key/参考图再写脚本：没 key 时不先花编导费写完才拦下 */
+    if (!ensureModelKeys(m, true)) return;
+    var dur = sdDurNow();
+    var ratio = ($('sdRatio') || {}).value || '9:16';
+    var res = ($('sdRes') || {}).value || modRes.sd || '720P';
+    var refs = sdState.imgs.slice();
+    if (sdState.person) refs.push(sdState.person);
+    if (sdState.scene) refs.push(sdState.scene);
+    refs = refs.slice(0, m.maxImages || 9);
+    if (isExternalModel(m) && !refs.length) { toast(m.name + ' 至少需要 1 张参考图'); return; }
+    var prompt = (($('sdResultText') || {}).value || '').trim();
+    if (!prompt) { await sdGeneratePrompt(); prompt = (($('sdResultText') || {}).value || '').trim(); if (!prompt) return; }
+    var plan = sdState.lenMode === 'long' ? longSegPlan(m, dur) : externalPlan(m, dur);
+    var longEst = sdState.lenMode === 'long' ? longFeeEst('sd', m, dur, res, ratio) : null;
+    if (longEst && longEst.state === 'pending') { toast('正在预估长视频分段费用，请稍等'); return; }
+    if (sdState.lenMode !== 'long' && estUnitPending(m.key, dur, res, ratio)) { toast('正在预估费用，请稍等'); return; }
+    var est = longEst ? longEst.amount : (plan ? plan.cost : estUnitNow(m.key, dur, res, ratio));
+    if (!lockBtn('sdShootBtn')) return;
+    try {
+      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen', mode: sdState.lenMode === 'long' ? 'long' : 'short', name: '超级编导 · ' + (sdState.lenMode === 'long' ? '长视频 ' : '') + dur + ' 秒', modelKey: m.key, duration: dur, count: 1, quality: res.toLowerCase(), ratio: ratio, refImages: refs, refAudios: sdState.audio ? [sdState.audio] : [], kindData: { prompt: prompt, lenMode: sdState.lenMode, targetSeconds: dur, segments: plan ? plan.segmentSeconds : undefined, directorAudio: sdState.audio ? { path: sdState.audio.path, name: sdState.audio.name } : undefined }, estCost: (est === null || est === undefined) ? undefined : Math.round((est + sdDirectorFee()) * 100) / 100, confirmed: true });
+      if (!r.ok) { toast(r.error || '建任务失败'); return; }
+      toast('一键出片已提交：' + m.name + (est === null || est === undefined ? '' : '，预计 ¥' + (Number(est) + sdDirectorFee()).toFixed(2) + '（含编导费）') + '，进度见视频管理');
+      enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+    } finally { unlockBtn('sdShootBtn'); }
+  }
+  async function sdToGen() {
+    var prompt = (($('sdResultText') || {}).value || '').trim();
+    if (!prompt) { await sdGeneratePrompt(); prompt = (($('sdResultText') || {}).value || '').trim(); if (!prompt) return; }
+    modSel.gen = modSel.sd;
+    modRes.gen = ($('sdRes') || {}).value || modRes.sd || '720P';
+    var ratio = ($('sdRatio') || {}).value || '9:16';
+    document.querySelectorAll('#genRatioSeg button').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-gen-ratio') === ratio);
+    });
+    var durSel = $('genDur');
+    if (durSel) {
+      var durNum = sdDurNow();
+      /* 视频生成页时长只有 5/10/15/30 四档：编导时长就近对齐（等距取大档），不往下拉里塞新档 */
+      var snapped = [5, 10, 15, 30].reduce(function (best, v) { return Math.abs(v - durNum) <= Math.abs(best - durNum) ? v : best; }, 5);
+      durSel.value = String(snapped);
+    }
+    var resSel = $('genResSel');
+    if (resSel) resSel.value = modRes.gen;
+    var gp = $('genPrompt');
+    if (gp) { gp.value = prompt; gp.dispatchEvent(new Event('input', { bubbles: true })); }
+    genRefs = sdState.imgs.slice();
+    if (sdState.person) genRefs.push(sdState.person);
+    if (sdState.scene) genRefs.push(sdState.scene);
+    genRefs = genRefs.slice(0, 9);
+    navTo('gen');
+    syncModule('gen');
+    renderGenRefs();
+    toast(sdState.audio ? '已带到视频生成（素材为本机文件）；参考音频已保留在编导任务字段，生成页提交时按模型音频上限带入' : '已带到视频生成，素材为本机文件，确认费用后再提交');
+  }
+  var sdRecog = null, sdRecogBase = '';
+  function sdVoiceNote(txt) {
+    var el = $('sdVoiceNote');
+    if (el) { el.textContent = txt || ''; el.classList.toggle('hidden', !txt); }
+  }
+  function sdVoiceStart() {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { sdVoiceNote('语音不可用：本机客户端没有语音识别服务，按住说话用不了，请打字输入'); toast('语音不可用：客户端没有语音识别服务，请打字输入'); return; }
+    if (sdRecog) return;
+    sdRecogBase = (($('sdPlain') || {}).value || '');
+    sdRecog = new SR();
+    sdRecog.lang = 'zh-CN';
+    sdRecog.interimResults = true;
+    sdRecog.continuous = true;
+    sdRecog.onresult = function (ev) {
+      var txt = '';
+      for (var i = 0; i < ev.results.length; i++) txt += ev.results[i][0].transcript;
+      var pe = $('sdPlain');
+      if (pe) {
+        pe.value = (sdRecogBase + txt).slice(0, 4500);
+        pe.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    };
+    sdRecog.onerror = function (ev) { sdVoiceNote('语音识别失败：' + (ev.error || '未知错误') + '，请打字输入'); };
+    sdRecog.onend = function () { sdRecog = null; sdVoiceNote(''); };
+    try { sdRecog.start(); sdVoiceNote('正在听…松开结束'); }
+    catch (e) { sdRecog = null; sdVoiceNote('语音识别启动失败，请打字输入'); }
+  }
+  function sdVoiceStop() {
+    if (sdRecog) { try { sdRecog.stop(); } catch (e) {} }
+  }
+
+  /* ================= 角色替换 / 去水印 / 去字幕 ================= */
+  var TOOL_META = {
+    swap: { label: '角色替换', maxMB: 150, minSec: 5, maxSec: 300, submit: 'swapSubmitBtn' },
+    wm: { label: '去水印', maxMB: 255, minSec: 3, maxSec: 3600, submit: 'wmSubmitBtn' },
+    sub: { label: '去字幕', maxMB: 255, minSec: 3, maxSec: 3600, submit: 'subSubmitBtn' }
+  };
+  function toolVideoError(kind, v) {
+    var meta = TOOL_META[kind];
+    if (!v) return '';
+    var ext = String(v.name || '').split('.').pop().toLowerCase();
+    if (kind !== 'swap' && ['mp4', 'mov', 'webm'].indexOf(ext) === -1) return '只支持 MP4 / MOV / WEBM 格式';
+    if (v.sizeMB && v.sizeMB > meta.maxMB) return '视频超过 ' + meta.maxMB + 'MB 上限（当前 ' + v.sizeMB.toFixed(1) + 'MB）';
+    if (v.duration && (v.duration < meta.minSec || v.duration > meta.maxSec)) {
+      return '时长需在 ' + meta.minSec + '–' + meta.maxSec + ' 秒之间（当前 ' + Math.round(v.duration) + ' 秒）';
+    }
+    return '';
+  }
+  function renderToolState(kind) {
+    var st = toolState[kind];
+    if (!st) return;
+    var info = $(kind + 'VidInfo'), err = $(kind + 'VidErr');
+    if (info) {
+      info.innerHTML = st.video
+        ? '<span class="chip"><video src="' + esc(fileUrl(st.video.path)) + '" muted playsinline preload="metadata" style="width:44px;height:44px;object-fit:cover;border-radius:6px"></video>'
+          + esc(st.video.name)
+          + (st.video.duration ? ' · ' + fmtDur(st.video.duration) : (st.probing ? ' · 正在读取时长…' : ' · 没读到时长'))
+          + (st.video.sizeMB ? ' · ' + st.video.sizeMB.toFixed(1) + 'MB' : '')
+          + ' <b data-tool-del="' + kind + ':video" title="移除">×</b></span>'
+        : '';
+    }
+    if (err) err.textContent = toolVideoError(kind, st.video);
+    var submitBtn = $(kind + 'SubmitBtn');
+    if (submitBtn) submitBtn.disabled = !!submitLocks[kind + 'SubmitBtn'] || !st.video || !!toolVideoError(kind, st.video) || (kind === 'swap' && !st.person);
+    if (kind === 'swap') {
+      var pinfo = $('swapImgInfo'), perr = $('swapImgErr');
+      if (pinfo) pinfo.innerHTML = (st.persons&&st.persons.length?st.persons:(st.person?[st.person]:[])).map(function(x){return '<span class="chip"><img src="'+esc(fileUrl(x.path))+'" alt="">'+esc(x.name)+'</span>';}).join('') + (st.person?' <b data-tool-del="swap:person" title="移除全部">×</b>':'');
+      if (perr) {
+        var ext = st.person ? String(st.person.name || '').split('.').pop().toLowerCase() : '';
+        perr.textContent = st.person && ['jpg', 'jpeg', 'png', 'webp'].indexOf(ext) === -1 ? '人物图片只支持 jpg / jpeg / png / webp' : '';
+      }
+      var fee = $('swapFeeText');
+      if (fee) {
+        var dur = st.video && st.video.duration;
+        var swapMk = (($('swapLine') || {}).value) || 'zzai-charswap';
+        if (swapMk === 'zzai-charswap') {
+          if (dur) { var cp = externalPlan(getModel('zzai-charswap'), dur); fee.textContent = 'zzai 角色替换极速版 ¥0.03/秒 × ' + cp.submittedSeconds + ' 秒（' + cp.count + ' 段）= ¥' + cp.cost.toFixed(2) + '（只换人不换产品）'; }
+          else fee.textContent = 'zzai 角色替换极速版 ¥0.03/秒（15秒 ¥0.45、30秒两段 ¥0.90；只换人不换产品）';
+        } else if (dur) {
+          var oq = omniQuote(dur);
+          fee.textContent = '沧元 omni ' + oq.count + ' 段 × ¥1.00 = ¥' + oq.cost.toFixed(2) + '（参考15秒一段、提交参数duration=10；ceil(' + Math.ceil(dur) + '/15)×¥1.00）';
+        } else fee.textContent = '沧元 omni ¥1.00/15秒段（参考15秒一段，提交参数duration=10；30秒 ¥2.00）';
+      }
+      var pc = $('swapPromptCount'), pp = $('swapPrompt');
+      if (pc && pp) pc.textContent = pp.value.length + '/500';
+    }
+  }
+  async function setToolVideo(kind, file) {
+    var st = toolState[kind];
+    st.video = { path: file.path, name: file.name, sizeMB: file.sizeMB || (file.size ? file.size / 1024 / 1024 : null), duration: file.duration || null };
+    renderToolState(kind);
+    if (!st.video.duration) {
+      st.probing = true;
+      renderToolState(kind);
+      var info = null;
+      try { info = await probeVideoFile(file.path); } catch (e) { info = { ok: false }; }
+      var dur = probeDurationOk(info);
+      if (dur === null) dur = await readVideoDurationFallback(file.path);
+      st.probing = false;
+      if (st.video && st.video.path === file.path) {
+        st.video.duration = dur;
+        if (info && info.ok && info.size && !st.video.sizeMB) st.video.sizeMB = info.size / 1024 / 1024;
+      }
+      renderToolState(kind);
+    }
+  }
+  async function parseToolLink(kind) {
+    var meta = TOOL_META[kind];
+    var raw = (($ (kind + 'LinkInput') || {}).value || '').trim();
+    if (!raw) { toast('请先粘贴抖音链接（或分享口令）'); return; }
+    var btnId = kind + 'ParseBtn';
+    if (!lockBtn(btnId)) return;
+    toast('正在解析链接…');
+    var p = await callParseDouyinLink(raw, meta.maxMB, meta.maxSec);
+    unlockBtn(btnId);
+    var chip = $(kind + 'LinkChip');
+    if (!p.ok) {
+      if (chip) chip.innerHTML = p.title ? linkParseChipHtml(p) : '';
+      toast(p.error || '解析失败');
+      return;
+    }
+    if (chip) chip.innerHTML = linkParseChipHtml(p);
+    await setToolVideo(kind, { path: p.path, name: p.name, sizeMB: p.sizeMB || null, duration: p.duration || null });
+    toast('已解析并下载：' + (p.title || p.name));
+  }
+  async function submitTool(kind) {
+    var meta = TOOL_META[kind];
+    var st = toolState[kind];
+    if (!st.video) { toast('请先上传原视频，或粘贴抖音链接解析'); return; }
+    if (st.probing) { toast('正在读取视频信息，请稍等'); return; }
+    var verr = toolVideoError(kind, st.video);
+    if (verr) { toast(verr); return; }
+    if (!st.video.duration) { toast('没读到视频时长，无法确认是否在 ' + meta.minSec + '–' + meta.maxSec + ' 秒内，请换一条视频'); return; }
+    var draft = {
+      kind: kind,
+      videos: [{ path: st.video.path, name: st.video.name, duration: st.video.duration, sizeMB: st.video.sizeMB }],
+      confirmed: true
+    };
+    if (kind === 'swap') {
+      if (!st.person) { toast('请先上传人物图片'); return; }
+      var ext = String(st.person.name || '').split('.').pop().toLowerCase();
+      if (['jpg', 'jpeg', 'png', 'webp'].indexOf(ext) === -1) { toast('人物图片只支持 jpg / jpeg / png / webp'); return; }
+      var swapModelKey = (($('swapLine') || {}).value) || 'zzai-charswap';
+      if (!ensureModelKeys(getModel(swapModelKey), true)) return;
+      draft.modelKey = swapModelKey;
+      draft.refs = { role: { path: st.person.path, name: st.person.name }, roleList: (st.persons&&st.persons.length?st.persons:[st.person]).map(function(x){return {path:x.path,name:x.name};}) };
+      draft.ratio = ($('swapRatio') || {}).value || '9:16';
+      draft.quality = swapModelKey === 'zzai-charswap' ? '768p' : '720p';
+      draft.estCost = swapModelKey === 'zzai-charswap' ? externalPlan(getModel('zzai-charswap'), st.video.duration).cost : omniQuote(st.video.duration).cost;
+      draft.kindData = { prompt: (($('swapPrompt') || {}).value || '').trim() || '仅替换视频中的主体人物，严格保持原视频的动作姿态、表情、光线和背景环境完全不变' };
+    }
+    if (!lockBtn(meta.submit)) return;
+    try {
+      draft.clientRequestId = draft.clientRequestId || newClientRequestId();
+      var r = await window.api.createTasks(draft);
+      if (!r.ok) { toast(r.error || '建任务失败'); return; }
+      toast(meta.label + '任务已加入
