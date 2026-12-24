@@ -1,4 +1,37 @@
+20：手动改时长后当前模型做不了就自动换 */
+        autoFitFrameModel();
+        renderFrameFee();
+      }
+    });
+    onInput('revProdName', function () { });
 
+    /* A-25：画质提升每行下拉（动态渲染，用委托）：值存进 enhState.files[i] */
+    document.addEventListener('change', function (e) {
+      var rs = e.target && e.target.closest ? e.target.closest('[data-enh-res]') : null;
+      if (rs) {
+        var ri = parseInt(rs.getAttribute('data-enh-res'), 10);
+        if (enhState.files[ri]) enhState.files[ri].targetRes = rs.value;
+        return;
+      }
+      var fs = e.target && e.target.closest ? e.target.closest('[data-enh-fps]') : null;
+      if (fs) {
+        var fi = parseInt(fs.getAttribute('data-enh-fps'), 10);
+        if (enhState.files[fi]) enhState.files[fi].fps = parseInt(fs.value, 10) || 30;
+        return;
+      }
+    });
+
+    /* 下拉联动 */
+    function onChange(id, fn) { var el = $(id); if (el) el.addEventListener('change', fn); }
+    onChange('genResSel', function () { modRes.gen = ($('genResSel') || {}).value || '720P'; renderGenFee(); });
+    onChange('prodResSel', function () { modRes.prod = ($('prodResSel') || {}).value || '720P'; renderProdFee(); });
+    /* 商品生视频改版：配方/自由搭配/时长/数量（与网页版一致） */
+    (function bindProdNew() {
+      var seg = $('prodModeSeg');
+      if (seg) seg.addEventListener('click', function (e) { var b = e.target.closest('[data-prod-mode]'); if (!b) return; prodState.mode = b.getAttribute('data-prod-mode'); renderProdStructs(); });
+      function recipeClick(e) { var b = e.target.closest('[data-prod-recipe]'); if (!b) return; var d = $('prodRecipeDialog'); if (d && d.open) d.close(); applyProdRecipe(parseInt(b.getAttribute('data-prod-recipe'), 10) || 0); }
+      var inline = $('prodRecipeGridInline'); if (inline) inline.addEventListener('click', recipeClick);
+      var grid = $('prodRecipeGrid'); if (grid) grid.addEventListener('click', recipeClick);
       on('prodRecipeBrowseBtn', function () { var g = $('prodRecipeGrid'); if (g) g.innerHTML = prodRecipeCardsHtml(); var d = $('prodRecipeDialog'); if (d && !d.open) d.showModal(); });
       on('prodRecipeDlgCloseBtn', function () { var d = $('prodRecipeDialog'); if (d) d.close(); });
       var selList = $('prodSelList');
