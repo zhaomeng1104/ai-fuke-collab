@@ -1,0 +1,340 @@
+tn')) return;
+      try {
+        var r = await window.api.createTasks({ clientRequestId: newClientRequestId(),
+          name: '视频编辑 · ' + (editState.videoName || ''),
+          videos: [{ path: editState.video, name: editState.videoName || editState.video, duration: editState.duration }],
+          refs: { role: null, scene: null, prod: editState.imgs[0] || null, prodList: editState.imgs },
+          mode: editState.duration >= 60 ? 'long' : 'short', modelKey: mk,
+          quality: lineQuality(mk), ratio: '9:16', kind: 'r11',
+          kindData: { prompt: prompt, editMode: true },
+          estCost: lineCostYuan(mk, editState.duration), confirmed: true });
+        if (!r.ok) { toast(r.error || '建任务失败'); return; }
+        toast('已加入队列：视频编辑任务，预计 ' + money(lineCostYuan(mk, editState.duration)));
+        enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+      } finally { unlockBtn('editSubmitBtn'); }
+    });
+    on('extSubmitBtn', async function () {
+      if (!extState.video) { toast('请先上传原视频'); return; }
+      var idea = (($('extIdea') || {}).value || '').trim();
+      if (!idea) { toast('请填写续写想法'); return; }
+      var d = parseInt(($('extDur') || {}).value, 10) || 40;
+      var mk = ($('extLine') || {}).value || 'cangyuan-muse2';
+      var prompt = '严格参考@视频1的人物、场景、服装、音色与镜头风格，自然承接原视频结尾续写 ' + d + ' 秒：' + idea + '。保持人物与产品一致，不出现与原片无关的人物场景。';
+      if (!lockBtn('extSubmitBtn')) return;
+      try {
+        var r = await window.api.createTasks({ clientRequestId: newClientRequestId(),
+          name: '视频延长 · ' + d + '秒 · ' + (extState.videoName || ''),
+          videos: [{ path: extState.video, name: extState.videoName || extState.video, duration: d }],
+          refs: { role: null, scene: null, prod: extState.imgs[0] || null, prodList: extState.imgs },
+          mode: d >= 60 ? 'long' : 'short', modelKey: mk,
+          quality: lineQuality(mk), ratio: '9:16', kind: 'r11',
+          kindData: { prompt: prompt, extendMode: true, extendSeconds: d, sourceSeconds: extState.duration },
+          estCost: lineCostYuan(mk, d), confirmed: true });
+        if (!r.ok) { toast(r.error || '建任务失败'); return; }
+        toast('已加入队列：视频延长 ' + d + ' 秒，预计 ' + money(lineCostYuan(mk, d)));
+        enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+      } finally { unlockBtn('extSubmitBtn'); }
+    });
+    bindPick('tdProdMedia', 'images', { title: '上传产品素材（图）' }, function (files) {
+      files.forEach(function (f) { if (tdRefs.media.length < 9) tdRefs.media.push(f); });
+      renderTdMedia();
+      /* v7.3：上传完把表单滚回产品素材区，避免用户滚到底部后看不见缩略图 */
+      var plus = $('tdProdMedia');
+      if (plus) plus.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+    bindPick('tdPersonImg', 'image', { title: '选择人物设定图' }, function (files) { tdRefs.person = files[0]; var c = $('tdPersonImgChip'); if (c) c.innerHTML = '<span class="chip"><img src="' + esc(fileUrl(files[0].path)) + '" alt="">' + esc(files[0].name) + '</span>'; });
+    bindPick('tdSceneImg', 'image', { title: '选择场景设定图' }, function (files) { tdRefs.scene = files[0]; var c = $('tdSceneImgChip'); if (c) c.innerHTML = '<span class="chip"><img src="' + esc(fileUrl(files[0].path)) + '" alt="">' + esc(files[0].name) + '</span>'; });
+    bindPick('pubCover', 'image', { title: '选择模板封面' }, function (files) { pubCoverFile = files[0] || null; var c = $('pubCoverChip'); if (c) c.textContent = files[0].name; });
+
+    /* 输入框联动 */
+    function onInput(id, fn) { var el = $(id); if (el) el.addEventListener('input', fn); }
+    onChange('genDur', renderGenFee);
+    onInput('genCount', renderGenFee);
+    onInput('sdName', function () {
+      var el = $('sdName'), cc = $('sdNameCount');
+      if (el && cc) cc.textContent = el.value.length + '/100';
+    });
+    onInput('sdPlain', function () {
+      var el = $('sdPlain'), cc = $('sdPlainCount');
+      if (el && cc) cc.textContent = el.value.length + ' / 4500';
+    });
+    onInput('swapPrompt', function () { renderToolState('swap'); });
+    onChange('swapLine', function () { renderToolState('swap'); });
+    onInput('genPrompt', function () {
+      var el = $('genPrompt'), cc = $('genCharCount');
+      if (el && cc) cc.textContent = el.value.length + ' / 4950 字';
+      var warn = $('genCharWarn');
+      if (warn) warn.textContent = el && el.value.length > 4950 ? '提示词超过 4950 字，请删减' : '';
+      var gsb = $('genSubmitBtn');
+      if (gsb) gsb.disabled = !!submitLocks['genSubmitBtn'] || !(el && el.value.trim());
+    });
+    onInput('prodCount', renderProdFee);
+    onInput('prodName', renderProdFee); /* 商品名是提交按钮禁用态的条件之一，边输边更新 */
+    onInput('frameCount', renderFrameFee);
+    onInput('tdCount', renderTdFee);
+    onChange('tdTargetDur', renderTdFee);
+    onInput('r11DurInput', function () {
+      var inp = $('r11DurInput');
+      if (inp && inp.readOnly) return; // A-05：已锁定时不接受手动改（浏览器本身也不会触发）
+      var v = parseFloat((inp || {}).value);
+      if (isFinite(v) && v > 0) {
+        r11.duration = v;
+        /* 手动填上时长后，之前“没读到时长”的红字提示就没用了，清掉 */
+        var warn = $('r11VideoWarn');
+        if (warn && (warn.textContent || '').indexOf('没读到视频时长') >= 0) warn.textContent = '';
+        var follow = $('r11DurFollow');
+        if (follow) follow.value = fmtDurBilled(v);
+        applyR11LongRule();
+        renderR11Settings();
+      }
+    });
+    /* 1:1 参数：画面比例是下拉框（原站 el-select 同款；之前是分段按钮且
+       r11.ratio 从不更新——点 16:9 也不生效，等于死按钮，这里修掉）；改
+       比例会重算预估（缓存 key 含比例）。 */
+    onChange('r11RatioSel', function () {
+      r11.ratio = ($('r11RatioSel') || {}).value || '9:16';
+      renderR11Cost();
+    });
+    /* 1:1 生成数量固定 1 条禁用（原站同款；R-04，2026-12-09）：步进器已在
+       index.html 里 disabled，这里兜底，任何调用都只能是 1。 */
+    function r11SetCount(n) {
+      n = 1;
+      r11.count = n;
+      var inp = $('r11Count');
+      if (inp) inp.value = n;
+      renderR11Cost();
+    }
+    on('r11CountMinus', function () { r11SetCount((r11.count || 1) - 1); });
+    on('r11CountPlus', function () { r11SetCount((r11.count || 1) + 1); });
+    onInput('r11Count', function () { r11SetCount(($('r11Count') || {}).value); });
+    /* 提示词富文本框：手动改动后标记已编辑（切换设置不再自动覆盖），输入
+       @ 时弹出 @ 素材菜单（原站输入@挂载素材同款）。 */
+    (function () {
+      var pe = $('r11Prompt');
+      if (!pe) return;
+      pe.addEventListener('input', function () {
+        r11PromptEdited = true;
+        var menu = $('r11AtMenu');
+        if (!menu) return;
+        var sel = window.getSelection();
+        var show = false;
+        if (sel && sel.rangeCount > 0) {
+          var range = sel.getRangeAt(0);
+          var pre = range.cloneRange();
+          pre.selectNodeContents(pe);
+          pre.setEnd(range.endContainer, range.endOffset);
+          var txt = pre.toString();
+          var m = txt.match(/@([\u4e00-\u9fa5a-zA-Z0-9]*)$/);
+          if (m) {
+            var q = m[1];
+            var items = ['@商品图', '@角色图', '@场景图', '@对标视频'].filter(function (x) { return !q || x.indexOf(q) >= 0; });
+            if (items.length) {
+              menu.innerHTML = items.map(function (x) { return '<button type="button" class="at-item" data-at="' + x + '">' + x + '</button>'; }).join('');
+              show = true;
+            }
+          }
+        }
+        menu.classList.toggle('hidden', !show);
+      });
+    })();
+    /* 框架页时长也可手动填（probe 读不到时长时就靠这一栏提交） */
+    onInput('frameDurInput', function () {
+      var inp = $('frameDurInput');
+      if (inp && inp.readOnly) return; // A-05：已锁定时不接受手动改
+      var v = parseFloat((inp || {}).value);
+      if (isFinite(v) && v > 0) {
+        frameState.duration = v;
+        var fwarn = $('frameVideoWarn');
+        if (fwarn && (fwarn.textContent || '').indexOf('没读到视频时长') >= 0) fwarn.textContent = '';
+        /* A-20：手动改时长后当前模型做不了就自动换 */
+        autoFitFrameModel();
+        renderFrameFee();
+      }
+    });
+    onInput('revProdName', function () { });
+
+    /* A-25：画质提升每行下拉（动态渲染，用委托）：值存进 enhState.files[i] */
+    document.addEventListener('change', function (e) {
+      var rs = e.target && e.target.closest ? e.target.closest('[data-enh-res]') : null;
+      if (rs) {
+        var ri = parseInt(rs.getAttribute('data-enh-res'), 10);
+        if (enhState.files[ri]) enhState.files[ri].targetRes = rs.value;
+        return;
+      }
+      var fs = e.target && e.target.closest ? e.target.closest('[data-enh-fps]') : null;
+      if (fs) {
+        var fi = parseInt(fs.getAttribute('data-enh-fps'), 10);
+        if (enhState.files[fi]) enhState.files[fi].fps = parseInt(fs.value, 10) || 30;
+        return;
+      }
+    });
+
+    /* 下拉联动 */
+    function onChange(id, fn) { var el = $(id); if (el) el.addEventListener('change', fn); }
+    onChange('genResSel', function () { modRes.gen = ($('genResSel') || {}).value || '720P'; renderGenFee(); });
+    onChange('prodResSel', function () { modRes.prod = ($('prodResSel') || {}).value || '720P'; renderProdFee(); });
+    /* 商品生视频改版：配方/自由搭配/时长/数量（与网页版一致） */
+    (function bindProdNew() {
+      var seg = $('prodModeSeg');
+      if (seg) seg.addEventListener('click', function (e) { var b = e.target.closest('[data-prod-mode]'); if (!b) return; prodState.mode = b.getAttribute('data-prod-mode'); renderProdStructs(); });
+      function recipeClick(e) { var b = e.target.closest('[data-prod-recipe]'); if (!b) return; var d = $('prodRecipeDialog'); if (d && d.open) d.close(); applyProdRecipe(parseInt(b.getAttribute('data-prod-recipe'), 10) || 0); }
+      var inline = $('prodRecipeGridInline'); if (inline) inline.addEventListener('click', recipeClick);
+      var grid = $('prodRecipeGrid'); if (grid) grid.addEventListener('click', recipeClick);
+      on('prodRecipeBrowseBtn', function () { var g = $('prodRecipeGrid'); if (g) g.innerHTML = prodRecipeCardsHtml(); var d = $('prodRecipeDialog'); if (d && !d.open) d.showModal(); });
+      on('prodRecipeDlgCloseBtn', function () { var d = $('prodRecipeDialog'); if (d) d.close(); });
+      var selList = $('prodSelList');
+      if (selList) selList.addEventListener('click', function (e) {
+        var mv = e.target.closest('[data-prod-move]');
+        if (mv && !mv.disabled) { var i = parseInt(mv.getAttribute('data-idx'), 10), j = i + parseInt(mv.getAttribute('data-prod-move'), 10); if (j < 0 || j >= prodState.structs.length) return; var t = prodState.structs[i]; prodState.structs[i] = prodState.structs[j]; prodState.structs[j] = t; prodFreeChanged(); return; }
+        var rm = e.target.closest('[data-prod-remove]');
+        if (rm) { prodState.structs.splice(parseInt(rm.getAttribute('data-prod-remove'), 10), 1); prodFreeChanged(); }
+      });
+      on('prodClearBtn', function () { if (!prodState.structs.length) return; prodState.structs = []; prodFreeChanged(); toast('已清空已选结构，请先选结构再提交'); });
+      on('prodStructAddBtn', function () { prodDraft = prodState.structs.slice(); var h = $('prodDraftHint'); if (h) h.textContent = ''; renderProdDraft(); var d = $('prodStructDialog'); if (d && !d.open) d.showModal(); });
+      on('prodStructDlgCloseBtn', function () { var d = $('prodStructDialog'); if (d) d.close(); });
+      var sg = $('prodStructGrid');
+      if (sg) sg.addEventListener('click', function (e) { var b = e.target.closest('[data-prod-addstruct]'); if (!b) return; if (prodDraft.length >= PROD_MAX_STRUCT) { var h = $('prodDraftHint'); if (h) h.textContent = '已满 12 个结构，不能再加了；先在右侧删掉一个再添加。'; toast('已选结构已满 12 个，不能再加了'); return; } var h2 = $('prodDraftHint'); if (h2) h2.textContent = ''; prodDraft.push(b.getAttribute('data-prod-addstruct')); renderProdDraft(); });
+      var sl = $('prodStructSelList');
+      if (sl) sl.addEventListener('click', function (e) { var b = e.target.closest('[data-prod-draft-del]'); if (!b) return; prodDraft.splice(parseInt(b.getAttribute('data-prod-draft-del'), 10), 1); var h = $('prodDraftHint'); if (h) h.textContent = ''; renderProdDraft(); });
+      on('prodStructConfirmBtn', function () { var changed = prodDraft.join('|') !== prodState.structs.join('|'); prodState.structs = prodDraft.slice(); var d = $('prodStructDialog'); if (d) d.close(); if (changed) prodState.recipe = -1; renderProdStructs(); toast(prodState.structs.length ? ('已搭配 ' + prodState.structs.length + ' 个结构') : '已清空已选结构，请先选结构再提交'); });
+      function setDur(d) { prodState.dur = d; prodClampDur(true); renderProdFee(); }
+      onInput('prodDurRange', function (e) { setDur(parseInt(e.target.value, 10) || 5); });
+      on('prodDurMinus', function () { setDur(prodState.dur - 1); });
+      on('prodDurPlus', function () { setDur(prodState.dur + 1); });
+      function setCount(c) { c = Math.max(1, Math.min(50, Math.round(c) || 1)); var el = $('prodCount'); if (el) el.value = String(c); renderProdFee(); }
+      on('prodCountMinus', function () { setCount((parseInt(($('prodCount') || {}).value, 10) || 1) - 1); });
+      on('prodCountPlus', function () { setCount((parseInt(($('prodCount') || {}).value, 10) || 1) + 1); });
+      on('prodBatchBtn', function () { showView('videos'); setSideActive('videos'); renderVm(); });
+    })();
+    onChange('frameResSel', function () { modRes.frame = ($('frameResSel') || {}).value || '720P'; renderFrameFee(); });
+    onChange('tdResSel', function () { modRes.wall = ($('tdResSel') || {}).value || '720P'; renderTdFee(); });
+    onChange('sdDur', syncSdModel);
+    onChange('sdRes', function () { modRes.sd = ($('sdRes') || {}).value || '720P'; syncSdModel(); });
+    onChange('sdRatio', function () { modRatio.sd = ($('sdRatio') || {}).value || '9:16'; syncSdModel(); });
+    onChange('r11ResSel', function () { r11.res = ($('r11ResSel') || {}).value || '720P'; renderR11Cost(); });
+    onChange('enhFps', function () { });
+    onChange('revProdSeg', function () {
+      revState.useProd = ($('revProdSeg') || {}).value === 'yes';
+      var block = $('revProdBlock');
+      if (block) block.style.display = revState.useProd ? '' : 'none';
+    });
+    onChange('pubCat', function () { });
+
+    /* 任务事件（主进程推送）：task:changed 带整条任务，task:progress 带进度 */
+    window.api.onTaskChanged(function (t) {
+      if (!t || !t.id) return;
+      var i = tasks.findIndex(function (x) { return x.id === t.id; });
+      if (i >= 0) tasks[i] = t; else tasks.unshift(t);
+      /* A-01：有排队等自动开始的任务时，新任务到达 / 有任务跑完都要再触发 drain */
+      if (autoQueue.length) drainAutoStart();
+      if (t.status === 'done' || t.status === 'failed') { check429(taskProvider(t), (t.failReason || '') + ' ' + (t.stageNote || '')); refreshBalance(true); }
+      refreshTaskLists();
+      if (t.kind === 'rev' && t.status === 'done' && t.revResult && t.id === selectedRevTaskId && !revIsDirty()) fillRevResult(t.revResult, t);
+      if (t.kind === 'enh') {
+        var f = enhState.files.find(function (x) { return x.name === t.sourceName; });
+        if (f) {
+          f.status = t.status;
+          if (t.outputPath) f.outPath = t.outputPath;
+          if (t.id) f.taskId = t.id;
+          renderEnhList();
+        }
+      }
+    });
+    window.api.onTaskProgress(function (ev) {
+      if (!ev || !ev.id) return;
+      var t = tasks.find(function (x) { return x.id === ev.id; });
+      if (t) {
+        /* 进度/阶段不在卡片上显示（原站占位卡无进度条）：只更新字段，
+           不全量重渲染 8 个任务列表——进度事件频繁，整表 innerHTML
+           重建会堵渲染线程、打断缩略图播放，是界面卡死的来源之一。
+           状态变化走 onTaskChanged 才重渲染。 */
+        t.progress = ev.progress;
+        t.stage = ev.stage;
+        t.stageNote = ev.note;
+      }
+    });
+  }
+  /* 通用段按钮：.seg/.cseg 容器里的按钮，点谁谁 active，再按容器 id 分发 */
+  function handleSegButton(t) {
+    var seg = t.closest('.seg') || t.closest('.cseg');
+    if (!seg) return false;
+    seg.querySelectorAll('button').forEach(function (b) { b.classList.remove('active'); });
+    t.classList.add('active');
+    var id = seg.id || '';
+    /* 比例进预估 key/价格：切换后必须重算费用，否则显示价与提交参数不一致 */
+    if (id === 'genRatioSeg') { renderGenFee(); return true; }
+    if (id === 'prodRatioSeg') { renderProdFee(); return true; }
+    if (id === 'frameRatioSeg') { renderFrameFee(); return true; }
+    if (id === 'tdRatioSeg') { renderTdFee(); return true; }
+    if (id === 'enhResSeg') { return true; }
+    if (id === 'revProdSeg') {
+      revState.useProd = t.getAttribute('data-rev-prod') === 'on';
+      var block = $('revProdBlock');
+      if (block) block.style.display = revState.useProd ? '' : 'none';
+      return true;
+    }
+    return true;
+  }
+  function renderOutDir() {
+    var els = document.querySelectorAll('.output-dir-path');
+    els.forEach(function (el) { el.textContent = settings.outputDir || '（未设置）'; });
+  }
+
+  /* ================= 初始化 ================= */
+  async function init() {
+    /* 点击委托（含侧栏导航）必须在首个 await 之前就绑好：之前它在 init
+       末尾才绑，启动期（getState / 余额接口未返回）用户点侧栏会被静默丢掉，
+       视频管理页因此可能一直停留在空态、0 张卡片；绑早了处理器读到的都
+       是安全默认值（tasks=[]、getModel 有兜底），init 完成会再刷新一次。 */
+    bindEvents();
+    var state = await window.api.getState();
+    settings = state.settings || {};
+    MODELS = settings.models || [];
+    userTpls = settings.userTpls || [];
+    tasks = state.tasks || [];
+    renderZzaiState();
+    refreshBalance(true); /* 总余额后台读，不阻塞首屏；读到自动刷新顶栏 */
+    startTaskPolling(); /* N2 定向轮询进行中任务 */
+    renderOutDir();
+    sdSetMode('prod');
+    syncSdModel();
+    ['swap', 'wm', 'sub'].forEach(function (kind) { renderToolState(kind); });
+    renderProdStructs();
+    renderProdFee();
+    renderFrameFee();
+    /* v7.7：恢复上次的 1:1 生成方式选择（主进程 settings 记住的） */
+    r11.genMode = settings.r11GenMode === 'parallel' ? 'parallel' : 'serial';
+    renderR11Settings();
+    renderEnhList();
+    renderRevStart();
+    refreshTaskLists();
+    restoreLatestRevResult(); /* v7.15.37 重启回填历史反推 */
+    syncModule('gen');
+    syncModule('wall');
+    syncModule('prod');
+    syncModule('frame');
+    syncModule('rev');
+    syncModule('sd');
+    /* 启动期用户已自己导航过就别再强行跳回首页（否则会把人从视频管理页拽走） */
+    if (!userNavigated) { showView('home'); setSideActive('home'); }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+
+/* v7.15.21 成片放大查看：双击预览按原始尺寸播放，不拉伸不裁切 */
+document.addEventListener('dblclick', function (e) {
+  var v = e.target && e.target.closest && e.target.closest('video.task-thumb-video, video.vm-thumb-video');
+  if (!v) return;
+  var src = v.getAttribute('data-src') || v.currentSrc || v.src;
+  if (!src) return;
+  var old = document.getElementById('enlargePreview'); if (old) old.remove();
+  var box = document.createElement('div'); box.id = 'enlargePreview';
+  box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:9999;display:flex;align-items:center;justify-content:center';
+  box.innerHTML = '<video src="' + src + '" controls autoplay playsinline style="max-width:96vw;max-height:96vh;object-fit:contain"></video>';
+  box.addEventListener('click', function (ev) { if (ev.target === box) box.remove(); });
+  document.body.appendChild(box);
+});
