@@ -1,0 +1,507 @@
+  on('r11BatchStartBtn', async function () {
+      var ids = tasks.filter(function (t) { return t.kind === 'r11' && selected[t.id]; }).map(function (t) { return t.id; });
+      if (!ids.length) { toast('请先勾选任务'); return; }
+      var n = await startTaskIds(ids);
+      if (n) toast('已开始生成 ' + n + ' 条 1:1 任务');
+    });
+    on('r11BatchDelBtn', async function () {
+      var ids = tasks.filter(function (t) { return t.kind === 'r11' && selected[t.id]; }).map(function (t) { return t.id; });
+      if (!ids.length) { toast('请先勾选任务'); return; }
+      if (!lockBtn('r11BatchDelBtn')) return;
+      try {
+        await window.api.deleteTasks(ids);
+        ids.forEach(function (id) { delete selected[id]; });
+        tasks = tasks.filter(function (t) { return ids.indexOf(t.id) < 0; }); // 主进程不推送，本地同步去掉
+        toast('已删除 ' + ids.length + ' 条');
+        refreshTaskLists();
+      } catch (e) { toast('删除失败：' + ((e && e.message) || e)); }
+      finally { unlockBtn('r11BatchDelBtn'); }
+    });
+    on('r11BatchDownloadBtn', async function () {
+      var ids = tasks.filter(function (t) { return t.kind === 'r11' && selected[t.id] && t.outputPath && t.outputExists !== false; }).map(function (t) { return t.id; }); // 成片在本机即可下，不看 status
+      if (!ids.length) { toast('请先勾选已完成的任务'); return; }
+      var r = await window.api.downloadTasksBatch(ids); if (r && r.ok) toast('已批量下载 ' + (r.count != null ? r.count : ids.length) + ' 条成片'); else toast((r && r.error) || '批量下载失败');
+    });
+    on('r11LineField', openR11LineDialog);
+    /* live 原站同款：没选线路时 Esc 也关不掉弹窗（不确认看不到表单）；
+       已选过线路时 Esc 等同于点“取消”。✕ 关闭按钮已按原站去掉。
+       注意：Electron 45 的 Chromium 里 <dialog> 的 cancel 事件是不可取消的
+       （cancelable=false），光在 cancel 上 preventDefault 拦不住 Esc，
+       必须在 keydown 上拦（补测 A2 真机 Esc 实测证实）。 */
+    var lineDlg = $('r11LineDialog');
+    if (lineDlg) lineDlg.addEventListener('cancel', function (ev) { if (!r11.line) ev.preventDefault(); });
+    if (lineDlg) lineDlg.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && !r11.line) { ev.preventDefault(); ev.stopPropagation(); } });
+    on('r11LineCloseBtn', function () { if (!r11.line) return; var d = $('r11LineDialog'); if (d) d.close(); });
+    on('r11LineCancelBtn', function () { if (!r11.line) return; var d = $('r11LineDialog'); if (d) d.close(); });
+    on('r11LineConfirmBtn', function () {
+      applyR11Line(tempLine);
+      var d = $('r11LineDialog');
+      if (d) d.close();
+    });
+    on('r11ParseBtn', async function () {
+      var raw = (($('r11LinkInput') || {}).value || '').trim();
+      if (!raw) { toast('请先粘贴抖音链接（或分享口令）'); return; }
+      if (!lockBtn('r11ParseBtn')) return;
+      toast('正在解析链接…');
+      var p = await callParseDouyinLink(raw, 200, 300);
+      unlockBtn('r11ParseBtn');
+      var chip = $('r11LinkChip');
+      if (!p.ok) {
+        if (chip) chip.innerHTML = p.title ? linkParseChipHtml(p) : '';
+        toast(p.error || '解析失败');
+        return;
+      }
+      /* 按“已上传本地视频”同款登记：本地路径 + 实测时长，提交走同一链路 */
+      r11.video = p.path; r11.videoName = p.name; r11.link = raw; r11.sizeMB = p.sizeMB || null;
+      var durInput = $('r11DurInput'), src = $('r11SrcLine'), follow = $('r11DurFollow'), warn = $('r11VideoWarn');
+      if (p.duration) {
+        r11.duration = p.duration;
+        if (durInput) durInput.value = Math.round(p.duration * 10) / 10;
+        if (src) src.textContent = '已解析下载：' + p.name + ' · ' + fmtDur(p.duration) + (r11.sizeMB ? ' · ' + r11.sizeMB.toFixed(1) + 'MB' : '');
+        if (follow) follow.value = fmtDurBilled(p.duration);
+        if (warn) warn.textContent = (p.duration < 5 || p.duration > 300) ? ('时长需在 5–300 秒之间，当前 ' + p.duration + ' 秒') : '';
+      } else {
+        r11.duration = null;
+        if (durInput) durInput.value = '';
+        if (src) src.textContent = '已解析下载：' + p.name;
+        if (follow) follow.value = '跟随对标视频';
+        if (warn) warn.textContent = '没读到视频时长，请在下方“对标视频时长（秒）”里手动填写';
+      }
+      if (chip) chip.innerHTML = linkParseChipHtml(p);
+      applyR11LongRule();
+      renderR11DropPreview();
+      renderR11Settings();
+      toast('已解析并下载：' + (p.title || p.name));
+    });
+    on('r11PromptResetBtn', function () { r11PromptEdited = false; setR11Prompt(buildR11Prompt()); });
+    on('frameParseBtn', async function () {
+      var raw = (($('frameLinkInput') || {}).value || '').trim();
+      if (!raw) { toast('请先粘贴抖音链接（或分享口令）'); return; }
+      if (!lockBtn('frameParseBtn')) return;
+      toast('正在解析链接…');
+      var p = await callParseDouyinLink(raw, 150, 120);
+      unlockBtn('frameParseBtn');
+      var chip = $('frameLinkChip');
+      if (!p.ok) {
+        if (chip) chip.innerHTML = p.title ? linkParseChipHtml(p) : '';
+        toast(p.error || '解析失败');
+        return;
+      }
+      frameState.video = p.path; frameState.videoName = p.name; frameState.link = raw;
+      frameState.sizeMB = p.sizeMB || null;
+      var durInput = $('frameDurInput'), warn = $('frameVideoWarn');
+      if (p.duration) {
+        frameState.duration = p.duration;
+        if (durInput) durInput.value = Math.round(p.duration * 10) / 10;
+        if (warn) warn.textContent = (p.duration < frameRange().min || p.duration > frameRange().max) ? ('框架复刻' + frameRange().label + '只处理 ' + frameRange().min + '–' + frameRange().max + ' 秒，当前 ' + Math.round(p.duration) + ' 秒，提交会被拦下' + (frameState.lenMode === 'short' ? '，请切长视频' : '')) : (frameState.lenMode === 'short' && p.duration > 30 ? '超过 30 秒，生成时按比例压缩到 30 秒' : '');
+        autoFitFrameModel();
+      } else {
+        frameState.duration = null;
+        if (durInput) durInput.value = '';
+        if (warn) warn.textContent = '没读到视频时长，请在下方“时长 (随对标)”里手动填写';
+      }
+      if (chip) chip.innerHTML = linkParseChipHtml(p);
+      renderFrameDropPreview();
+      renderFrameFee();
+      toast('已解析并下载：' + (p.title || p.name));
+    });
+    on('enhSubmitBtn', submitEnhance);
+    on('enhClearBtn', function () { enhState.files = []; renderEnhList(); });
+    on('enhBatchDlBtn', function () {
+      var done = enhState.files.filter(function (f) { return f.status === 'done' && f.taskId; });
+      if (!done.length) { toast('还没有处理完成的视频'); return; }
+      window.api.openOutput(done[0].taskId); toast('已打开成品文件夹（共 ' + done.length + ' 个处理后视频）');
+    });
+    /* A-27：批量删除 = 清空待提升列表 */
+    on('enhBatchDelBtn', function () {
+      enhState.files = [];
+      renderEnhList();
+    });
+    on('revStartBtn', submitReverse);
+    on('revCopyBtn', function () {
+      var el = $('revPrompt');
+      if (el && el.value) { navigator.clipboard.writeText(el.value).then(function () { toast('提示词已复制'); }).catch(function () { toast('复制失败，请手动选中复制'); }); }
+      else toast('还没有可复制的提示词');
+    });
+    /* F-04：反推页抖音链接解析（与 1:1 同通道：Bugpk 解析 + 下载到本机，
+       再按“已上传本地视频”同款登记，提交走 submitReverse 同一链路） */
+    on('revParseBtn', async function () {
+      var raw = (($('revLinkInput') || {}).value || '').trim();
+      if (!raw) { toast('请先粘贴抖音链接（或分享口令）'); return; }
+      if (!lockBtn('revParseBtn')) return;
+      toast('正在解析链接…');
+      var p = await callParseDouyinLink(raw, 150, 180);
+      unlockBtn('revParseBtn');
+      if (!p.ok) { toast(p.error || '解析失败'); return; }
+      clearRevSelection(); /* 新视频解绑历史结果，防串旧任务 */
+      revState.video = p.path; revState.videoName = p.name;
+      revState.duration = p.duration || null; revState.sourceDuration = revState.duration;
+      revState.sizeMB = p.sizeMB || null;
+      var chip = $('revChip');
+      if (chip) chip.textContent = p.name + (p.duration ? ' · ' + fmtDur(p.duration) : '');
+      var warn = $('revWarn');
+      if (warn) warn.textContent = '已解析下载：' + p.name + (p.duration ? ' · ' + fmtDur(p.duration) : '') + (revState.sizeMB ? ' · ' + revState.sizeMB.toFixed(1) + 'MB' : '') + (p.title ? ' · ' + p.title : '');
+      renderRevStart();
+      toast('已解析并下载：' + (p.title || p.name));
+    });
+    /* A-29：用反推结果重新生成——校验提示词非空，用 revPrompt + modSel.rev
+       模型创建 1 条 mode:'gen' 任务（名称前缀“反推重新生成 ·”），不再调
+       submitReverse（之前点它会重新跑一遍反推，不生成视频） */
+    on('revRegenBtn', async function () {
+      var prompt = ($('revPrompt') || {}).value || '';
+      if (!prompt.trim()) { toast('提示词为空：请先在上方填好反推提示词再重新生成'); return; }
+      var m = getModel(modSel.rev);
+      if (!ensureModelKeys(m, true)) return; // 外部模型还要分组 key，不能只查 zzai
+      /* 时长按反推原片时长，夹进模型支持的范围；没反推过（只粘贴了提示词）
+         默认 10 秒；MiniMax 系只收 5/10/15，夹完再对齐到 10 */
+      /* v7.15.33 逐段提示词包：最近反推结果带segments且提示词未被改动时，
+         按段逐段建任务（每段≤15秒≤4镜），绝不把全片提示词塞进一次生成；
+         用户改过提示词则按单段走并做时长裁剪门禁。 */
+      /* 定稿A：只认选中任务，删 prompt 全文反查；旧版结果拦截明示费用 */
+      var snap = selectedRevSnapshot;
+      var selRevTask = snap ? tasks.find(function (x) { return x.id === snap.id; }) : null;
+      if (snap && !revSnapshotCurrent(snap)) { toast('反推结果已切换或更新，已中止本次生成，请重新选择历史结果后再点'); return; }
+      var revSegs = null;
+      if (selRevTask && selRevTask.revResult) {
+        if (revIsLegacy(selRevTask.revResult)) {
+          var ldur = Number(selRevTask.sourceDuration || (selRevTask.revResult.info && selRevTask.revResult.info.duration)) || 0;
+          var lfee = Math.min(0.30, 0.02 + ldur * 0.007).toFixed(2);
+          toast('旧版反推结果仅可查看/复制，已拦下未建任务、未扣费。请重新反推后再生成（预计整视频视觉约 ¥' + lfee + '，封顶 ¥0.30，另加 ASR 约 ¥0.10/分钟）');
+          return;
+        }
+        if (prompt.trim() === String(selRevTask.revResult.prompt || '').trim()) revSegs = selRevTask.revResult.segments;
+      }
+      autoFitRes('rev');
+      var res = effRes('rev');
+      /* v7.15.35 反推逐段绑定：有 revSegs 时建一条 gen 任务，总时长=各段
+         和，kindData.segmentPrompts/segmentSeconds 一一对应，运行时逐段
+         生成后拼接成一条（外部线多段plan+assemble、zzai线逐段提交拼接）；
+         kindData.prompt 保留全包（任务详情可见全貌、单段回落口径），
+         实际提交用 segmentPrompts[i]。段长与模型对不上（固定段长/超上限/
+         secondsAllowed）当场拦截明示不建任务，绝不均匀重切错位。
+         estCost 按各段正确估：外部线按段价/秒价本地算，zzai线逐段
+         /estimate 相加（旧版每段都用第一段估价、且建N条独立任务不拼接）。 */
+      if (revSegs) {
+        var segDurs = [], segErr = '';
+        for (var sdi = 0; sdi < revSegs.length; sdi++) {
+          var rawD = Math.round(Number(revSegs[sdi].duration) || 0);
+          if (!(rawD > 0) || !String(revSegs[sdi].prompt || '').trim()) { segErr = '反推第 ' + (sdi + 1) + ' 段时长/提示词为空，已拦下未建任务'; break; }
+          if (m.fixedSeconds && rawD !== m.fixedSeconds) { segErr = m.name + ' 是固定 ' + m.fixedSeconds + ' 秒/段，反推第 ' + (sdi + 1) + ' 段是 ' + rawD + ' 秒，对不上已拦下未建任务。请换 Muse Video 2.0 / Seedance / Wan 等可变段长模型'; break; }
+          if (m.secondsAllowed && m.secondsAllowed.indexOf(String(rawD)) === -1) { segErr = m.name + ' 只收 ' + m.secondsAllowed.join(' / ') + ' 秒，反推第 ' + (sdi + 1) + ' 段是 ' + rawD + ' 秒，已拦下未建任务。请换 Seedance / Wan / Muse Video 2.0'; break; }
+          var capD = isExternalModel(m) ? (m.segmentSeconds || m.secondsMax || 15) : (m.secondsMax || 30);
+          if (rawD > capD) { segErr = m.name + ' 单段最长 ' + capD + ' 秒，反推第 ' + (sdi + 1) + ' 段是 ' + rawD + ' 秒，已拦下未建任务。请换单段上限更长的模型'; break; }
+          segDurs.push(Math.max(rawD, m.secondsMin || 1));
+        }
+        if (segErr) { toast(segErr); return; }
+        var totalD = segDurs.reduce(function (a, b) { return a + b; }, 0);
+        var segEst = null;
+        if (isExternalModel(m)) {
+          segEst = m.billingType === 'perSecond'
+            ? Math.round(segDurs.reduce(function (a, b) { return a + Math.max(b, m.secondsMin || 1); }, 0) * (m.pricePerSecond || 0) * 100) / 100
+            : Math.round(segDurs.length * (m.unitPrice || 0) * 100) / 100;
+        } else {
+          var estSum = 0, estPending = false, estFailed = false;
+          for (var sei = 0; sei < segDurs.length; sei++) {
+            var e1 = requestUnitEst('rev', { revRegen: true, revSourceTaskId: snap ? snap.id : null, revFingerprint: snap ? snap.sourceFingerprint : '', modelKey: m.key, seconds: segDurs[sei], res: res, ratio: '9:16', prompt: revSegs[sei].prompt });
+            if (e1.state === 'pending') estPending = true;
+            else if (e1.state === 'ok') estSum += e1.amount;
+            else estFailed = true;
+          }
+          if (estPending) { toast('正在预估费用，请稍等'); return; }
+          segEst = estFailed ? null : Math.round(estSum * 100) / 100;
+        }
+        if (snap && !revSnapshotCurrent(snap)) { toast('反推结果已切换或更新，已中止本次生成，请重新选择历史结果后再点'); return; }
+        if (!lockBtn('revRegenBtn')) return;
+        try {
+          var revImgs2 = revState.useProd ? revState.imgs.slice(0, 9) : [];
+          if (isExternalModel(m) && !revImgs2.length) { toast(m.name + ' 至少需要 1 张参考图，请先在反推页上传商品图'); return; }
+          var r2 = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen',
+            name: '反推重新生成 · ' + totalD + ' 秒（' + segDurs.length + '段拼接）',
+            modelKey: m.key, duration: totalD, count: 1, quality: res.toLowerCase(), ratio: '9:16', refImages: revImgs2,
+            kindData: { revRegen: true, revSourceTaskId: snap ? snap.id : null, prompt: prompt, segmentPrompts: revSegs.map(function (sg) { return sg.prompt; }),
+              segmentSeconds: segDurs, targetSeconds: totalD },
+            estCost: segEst === null ? undefined : segEst, confirmed: true });
+          if (!r2.ok) { toast(r2.error || '建任务失败'); return; }
+          if (snap && !revSnapshotCurrent(snap)) { toast('生成期间反推结果已切换，任务已登记但未自动开始，请在任务列表确认后再开始'); renderModList('gen'); return; }
+          toast('已登记 1 条反推重新生成任务（' + m.name + '，共 ' + segDurs.length + ' 段 ' + segDurs.join('+') + '=' + totalD + ' 秒，逐段生成后拼接'
+            + (segEst === null ? '，费用按实际扣费结算' : '，预计 ¥' + segEst.toFixed(2)) + '），可在右侧任务列表查看进度'
+            + (revImgs2.length ? '' : '；未带商品图，纯文生商品外观不保证'));
+          enqueueAutoStart((r2.tasks || []).map(function (t) { return t.id; }));
+          renderModList('gen');
+        } finally { unlockBtn('revRegenBtn'); }
+        return;
+      }
+      /* 单段/改过提示词：保持现有时长夹取+裁剪toast口径 */
+      var d = revState.duration || 10;
+      d = Math.max(m.secondsMin, Math.min(m.secondsMax, Math.round(d)));
+      if (m.secondsAllowed && m.secondsAllowed.indexOf(String(d)) === -1) {
+        var fit = m.secondsAllowed.map(Number).filter(function (x) { return x >= d; });
+        d = fit.length ? Math.min.apply(null, fit) : Number(m.secondsAllowed[m.secondsAllowed.length - 1]);
+      }
+      if (revState.duration && revState.duration > d) {
+        var shotLines = prompt.split('\n').filter(function (ln) { return /^分镜\s*\d+\s*·/.test(ln); });
+        var keptLines = shotLines.filter(function (ln) { var mm = ln.match(/·\s*([\d.]+)s/); return mm && Number(mm[1]) < d; });
+        if (shotLines.length && keptLines.length < shotLines.length) {
+          prompt = prompt.split('\n').filter(function (ln) { return !/^分镜\s*\d+\s*·/.test(ln) || keptLines.indexOf(ln) !== -1; })
+            .map(function (ln) { return ln.replace(/(分镜\s*\d+\s*·\s*[\d.]+s[–-])([\d.]+)s/, function (mm, pre, endS) { return pre + Math.min(Number(endS), d).toFixed(1) + 's'; }); }).join('\n')
+            .replace(/一段[\d.]+秒/, '一段' + d + '秒')
+            .replace(/(9:16|16:9)(\d)/g, '$1 $2'); /* v7.15.37 修比例分辨率粘连 */
+          toast('原片' + Math.round(revState.duration) + '秒' + shotLines.length + '镜超过单段' + d + '秒，已裁为前' + keptLines.length + '镜，余' + (shotLines.length - keptLines.length) + '镜未带入');
+        }
+      }
+      /* 反推页没有费用栏，提交时现问一次 /estimate：正在估时拦下请用户稍等，
+         估失败时记 null、按实际扣费结算（与各页提交同口径）。 */
+      var revEst = requestUnitEst('rev', { revRegen: !!snap, revSourceTaskId: snap ? snap.id : null, revFingerprint: snap ? snap.sourceFingerprint : '', modelKey: m.key, seconds: d, res: res, ratio: '9:16', prompt: prompt });
+      if (revEst.state === 'pending') { toast('正在预估费用，请稍等'); return; }
+      var est = revEst.state === 'ok' ? revEst.amount : null;
+      if (snap && !revSnapshotCurrent(snap)) { toast('反推结果已切换或更新，已中止本次生成，请重新选择历史结果后再点'); return; }
+      if (!lockBtn('revRegenBtn')) return;
+      try {
+        var revImgs = revState.useProd ? revState.imgs.slice(0, 9) : [];
+        if (isExternalModel(m) && !revImgs.length) { toast(m.name + ' 至少需要 1 张参考图，请先在反推页上传商品图'); return; }
+        var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen',
+          name: '反推重新生成 · ' + d + ' 秒',
+          modelKey: m.key, duration: d, count: 1, quality: res.toLowerCase(), ratio: '9:16', refImages: revImgs,
+          kindData: { prompt: prompt, revRegen: !!snap, revSourceTaskId: snap ? snap.id : null }, estCost: est === null ? undefined : est, confirmed: true });
+        if (!r.ok) { toast(r.error || '建任务失败'); return; }
+        if (snap && !revSnapshotCurrent(snap)) { toast('生成期间反推结果已切换，任务已登记但未自动开始，请在任务列表确认后再开始'); renderModList('gen'); return; }
+        toast('已登记 1 条反推重新生成任务（' + m.name + '，' + d + ' 秒），可在右侧任务列表查看进度'
+          + (revImgs.length ? '' : '；未带商品图，纯文生商品外观不保证'));
+        enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+        renderModList('gen');
+      } finally { unlockBtn('revRegenBtn'); }
+    });
+    on('tdCloseBtn', function () { var d = $('tplDialog'); if (d) d.close(); });
+    /* A-10：收藏切换（☆/★ + 加入收藏/取消收藏），状态随设置持久化 */
+    on('tdFavBtn', function () {
+      if (tdTplId === null || tdTplId === undefined) return;
+      if (favTpls[tdTplId]) { delete favTpls[tdTplId]; toast('已取消收藏'); }
+      else { favTpls[tdTplId] = true; toast('已加入收藏（本机）'); }
+      saveFavs();
+      renderTdFav();
+    });
+    /* 演示视频控制（跟原站一样）：点画面 / 中央大按钮 / 控制栏播放键都只
+       切换播放暂停（不静音）；播放状态只由 video 的 playing/pause/waiting/
+       timeupdate/ended/error 事件同步（图标、.on 可见类、缓冲态、时间、
+       进度条、控制栏自动隐藏都在事件里改），按钮本身不手动改图标——
+       图标和实际状态不会再对不上 */
+    on('tdPlayBtn', function () { tdTogglePlay(); });
+    on('tdCtlPlay', function () { tdTogglePlay(); });
+    on('tdCtlVol', function () {
+      var v = $('tdVideo');
+      if (!v) return;
+      v.muted = !v.muted;
+      var b = $('tdCtlVol');
+      if (b) { b.textContent = v.muted ? '🔇' : '🔊'; b.setAttribute('aria-label', v.muted ? '开启声音' : '静音'); }
+    });
+    on('tdCtlFs', function () {
+      var pl = $('tdPlayer');
+      if (!pl) return;
+      if (document.fullscreenElement) { if (document.exitFullscreen) document.exitFullscreen(); }
+      else if (pl.requestFullscreen) pl.requestFullscreen();
+    });
+    on('tdCtlMore', function () {
+      var m = $('tdMoreMenu');
+      if (m) m.classList.toggle('hidden');
+    });
+    on('tdLoopToggle', function () {
+      var v = $('tdVideo');
+      if (!v) return;
+      v.loop = !v.loop;
+      var b = $('tdLoopToggle');
+      if (b) b.textContent = '循环播放：' + (v.loop ? '开' : '关');
+      var m = $('tdMoreMenu');
+      if (m) m.classList.add('hidden');
+    });
+    on('tdDlDemo', function () {
+      var t = curTpl();
+      var m = $('tdMoreMenu');
+      if (m) m.classList.add('hidden');
+      if (t && t.video) window.open(t.video, '_blank');
+      else toast('这个模板没有演示视频');
+    });
+    var tdPlayerEl = $('tdPlayer');
+    if (tdPlayerEl) {
+      tdPlayerEl.addEventListener('mousemove', function () { var v = $('tdVideo'); if (v && !v.paused) tdShowCtl(); });
+      tdPlayerEl.addEventListener('mouseleave', function () { var v = $('tdVideo'); if (v && !v.paused) { var pl = $('tdPlayer'); if (pl) pl.classList.add('hide-ctl'); } });
+    }
+    var tdVid = $('tdVideo');
+    if (tdVid) {
+      tdVid.addEventListener('click', function () { tdTogglePlay(); });
+      tdVid.addEventListener('loadedmetadata', function () { tdSetTime(0, this.duration || (curTpl() || {}).dur || 0); });
+      tdVid.addEventListener('waiting', function () { tdShowBuffer(true); });
+      tdVid.addEventListener('playing', function () {
+        tdShowBuffer(false);
+        this.classList.add('on');
+        var pl = $('tdPlayer'); if (pl) pl.classList.add('playing');
+        var ic = $('tdPlayIcon'); if (ic) ic.textContent = '❚❚';
+        var ci = $('tdCtlPlayIcon'); if (ci) ci.textContent = '❚❚';
+        var cb = $('tdCtlPlay'); if (cb) cb.setAttribute('aria-label', '暂停');
+        tdArmHideCtl();
+      });
+      tdVid.addEventListener('pause', function () {
+        clearTimeout(tdCtlTimer);
+        var pl = $('tdPlayer'); if (pl) pl.classList.remove('playing', 'hide-ctl');
+        var ic = $('tdPlayIcon'); if (ic) ic.textContent = '▶';
+        var ci = $('tdCtlPlayIcon'); if (ci) ci.textContent = '▶';
+        var cb = $('tdCtlPlay'); if (cb) cb.setAttribute('aria-label', '播放');
+      });
+      tdVid.addEventListener('timeupdate', function () {
+        var d = this.duration || (curTpl() || {}).dur || 0;
+        tdSetTime(this.currentTime, d);
+        tdSetProgress(d ? this.currentTime / d : 0);
+      });
+      tdVid.addEventListener('ended', function () {
+        /* loop 开时浏览器自动从头重播；loop 关时停在结尾，图标回 ▶ */
+        if (!this.loop) { var pl = $('tdPlayer'); if (pl) pl.classList.remove('playing'); }
+      });
+      tdVid.addEventListener('error', function () {
+        tdVideoFailed = true;
+        tdShowBuffer(false);
+        this.classList.remove('on');
+        var pl = $('tdPlayer'); if (pl) pl.classList.remove('playing', 'hide-ctl');
+        var ic = $('tdPlayIcon'); if (ic) ic.textContent = '▶';
+        var ci = $('tdCtlPlayIcon'); if (ci) ci.textContent = '▶';
+      });
+    }
+    var tdDlg = $('tplDialog');
+    if (tdDlg) tdDlg.addEventListener('close', function () { var v = $('tdVideo'); if (v) { try { v.pause(); } catch (e) {} } clearTimeout(tdCtlTimer); });
+    on('tdStartBtn', async function () {
+      var t = curTpl();
+      if (!t) return;
+      /* A-09：商品名必填 */
+      var prodNameVal = ($('tdProdName') || {}).value || '';
+      if (!prodNameVal.trim()) { toast('请先填商品名称'); var pe = $('tdProdName'); if (pe) pe.focus(); return; }
+      /* 模板必须带产品素材：Seedance/Wan 新接口 0 素材直接 400（2026-12-07 用户实测：
+         爆款模板 Seedance 2.0 没传产品图提交后“multimodal-video requires at least one
+         reference image, video or audio”）。产品素材是 * 号必填项，人物/场景是选填，
+         只拦产品素材（tdRefs.media）。 */
+      if (!tdRefs.media.length) {
+        /* v7.3：提示现在是 popover 顶层，弹窗开着也能看见；同时把表单滚回
+           产品素材区并闪一下“+”框，让用户一眼看到该传图的地方。 */
+        toast('请先上传产品素材');
+        var plus = $('tdProdMedia');
+        if (plus) {
+          plus.classList.remove('td-flash');
+          void plus.offsetWidth;
+          plus.classList.add('td-flash');
+          plus.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+        return;
+      }
+      var m = getModel(modSel.wall);
+      if (!ensureModelKeys(m, true)) return;
+      /* R-T4：提交时不再事后校验时长——打开模板时已按时长过滤模型列表并
+         把不适配的已选模型自动切走（openTplDetail），模型弹窗里只列得出
+         适配模型，提交到这里时长一定合法；主进程 validateSeconds 仍是
+         最后一道防线（非法参数发不出去）。 */
+      var c = Math.max(1, Math.min(50, parseInt(($('tdCount') || {}).value, 10) || 1));
+      autoFitRes('wall');
+      var res = effRes('wall');
+      var tratio = activeSegVal('tdRatioSeg', 'data-td-ratio') || '9:16';
+      /* 单条预估 = /estimate 返回的整条金额（与模板费用行同 key，renderTdFee
+         已预热过）。正在估时拦下请用户稍等；估失败时记 null、按实际扣费结算。 */
+      if (estUnitPending(m.key, tdTargetSeconds(t), res, tratio)) { toast('正在预估费用，请稍等'); return; }
+      var est = estUnitNow(m.key, tdTargetSeconds(t), res, tratio);
+      var refs = [];
+      if (tdRefs.media) refs = refs.concat(tdRefs.media);
+      if (tdRefs.person) refs.push(tdRefs.person);
+      if (tdRefs.scene) refs.push(tdRefs.scene);
+      if (!lockBtn('tdStartBtn')) return;
+      var tdBtn = $('tdStartBtn'), tdBtnText = tdBtn ? tdBtn.textContent : '';
+      try {
+        /* 拆解重写是一步，不是附带动作：先让按钮显示这一步（从模板拆出结构，
+           再按用户产品重写提示词），画一帧后再执行重写 + 提交生成 */
+        if (tdBtn) tdBtn.textContent = '拆解重写中…';
+        await sleep(0);
+        /* N-T1/N-T3 懒加载真拆解：先读缓存（一次拆解永久复用），没有缓存
+           且有演示视频时现场拆一次（约 ¥0.20，按钮会显示“正在拆解模板视频…”）；
+           下载/拆解失败时 tplShots 为 null，buildRewritePrompt 回落到
+           R-T2 逐拍写，不拦生成。 */
+        var tplShots = null;
+        try {
+          var dc = await window.api.getTplDecompose(t.id);
+          if (dc && dc.ok && dc.cached && dc.cached.shots) tplShots = dc.cached.shots;
+          else if (t.video && t.struct && !t.prompt) {
+            if (tdBtn) tdBtn.textContent = '正在拆解模板视频…';
+            var rr = await window.api.runTplDecompose({ tplId: t.id, videoUrl: t.video, structText: t.struct || '' });
+            if (rr && rr.ok && rr.data && rr.data.shots) tplShots = rr.data.shots;
+          }
+        } catch (e) { tplShots = null; }
+        /* 2026-12-10 按产品重写（修 05:09 模板任务根本问题）：拆解的原始
+           desc/dialogue 是模板原产品内容，绝不能直接进生成提示词；先调
+           runTplRewrite 按用户产品把每镜整个重写，重写后的镜头才拼提示词。
+           重写失败时 rwShots 为 null，buildRewritePrompt 回落到 R-T2 节拍版
+           （只用节拍名+产品名+卖点写每镜），不拦生成。 */
+        var rwShots = null;
+        if (tplShots) {
+          try {
+            if (tdBtn) tdBtn.textContent = '正在按产品重写镜头…';
+            var rw = await window.api.runTplRewrite({ tplId: t.id, tplName: t.name, structText: t.struct, shots: tplShots, prodName: ($('tdProdName') || {}).value, desc: ($('tdDesc') || {}).value || '', country: ($('tdCountry') || {}).value || '中国', lang: ($('tdLang') || {}).value || '普通话' });
+            if (rw && rw.ok && rw.data && rw.data.shots) rwShots = rw.data.shots;
+          } catch (e) { rwShots = null; }
+        }
+        var cyPlan2 = cyTplPlan(m.key, tdTargetSeconds(t));
+        /* v7.10：kl4/vidu 同样去掉预扣确认弹窗，费用已显示，点提交直接提交。 */
+        var prompt = t.prompt
+          ? (t.prompt + '\n\n【按我的产品适配】我的产品：' + (($('tdProdName') || {}).value || '') + '。'
+            + ((($('tdDesc') || {}).value || '') ? ('卖点/描述：' + ($('tdDesc') || {}).value + '。') : '')
+            + '目标国家：' + (($('tdCountry') || {}).value || '中国') + '，视频语言：' + (($('tdLang') || {}).value || '普通话')
+            + '。保留以上提示词的镜头、动作、节奏与画面结构，把其中产品/主体替换为我的产品（见随附产品图），产品清晰可辨认；竖屏 9:16。')
+          : buildRewritePrompt({ kind: 'tpl', dur: cyPlan2 ? tdTargetSeconds(t) : t.dur, structText: t.struct, tplName: t.name, tplCat: t.cat, prodName: ($('tdProdName') || {}).value, desc: ($('tdDesc') || {}).value || '', country: ($('tdCountry') || {}).value || '中国', lang: ($('tdLang') || {}).value || '普通话', hasProdImg: refs.length > 0, shots: rwShots });
+        if (tdBtn) tdBtn.textContent = tdBtnText;
+        var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'tpl', name: '模板生视频 · ' + t.name, modelKey: m.key, duration: cyPlan2 ? tdTargetSeconds(t) : t.dur, count: c, quality: res.toLowerCase(), ratio: tratio, refImages: refs, kindData: { prompt: prompt, tplName: t.name, targetSeconds: cyPlan2 ? tdTargetSeconds(t) : t.dur, burnSubtitle: !!(($('tdBurnSubtitle') || {}).checked), dialogue: (($('tdDesc') || {}).value || '') }, estCost: cyPlan2 ? Math.round((cyPlan2.cost + decomposeFeeEst() / c) * 100) / 100 : (est === null ? undefined : Math.round((est + decomposeFeeEst() / c) * 100) / 100), confirmed: true });
+        if (!r.ok) { toast(r.error || '建任务失败'); return; }
+        var d = $('tplDialog');
+        if (d) d.close();
+        toast('已加入队列：模板「' + t.name + '」× ' + c + ' 条（目标 ' + (cyPlan2 ? tdTargetSeconds(t) : t.dur) + ' 秒' + ((t.struct || t.prompt) ? '' : '；原提示词未同步，未做拆解重写') + '），开始生成后在视频管理查看进度');
+        enqueueAutoStart((r.tasks || []).map(function (tk) { return tk.id; }));
+        renderModList('gen');
+      } finally { if (tdBtn) tdBtn.textContent = tdBtnText; unlockBtn('tdStartBtn'); }
+    });
+    /* 发布模板默认封面（A-35，无上传时按类目取默认图；映射照抄 WEB_SPEC §3.9
+       的 CAT_DEFAULT_IMG，运动户外与户外出行同取 out-1） */
+    var CAT_DEFAULT_IMG = { '母婴玩具': 'toy-1', '汽车用品': 'car-1', '服饰鞋包': 'cloth-1', '家居日用': 'home-1', '美妆个护': 'beauty-1', '运动户外': 'out-1', '办公文具': 'office-1', '数码家电': 'digi-1', '食品饮料': 'food-1', '宠物用品': 'pet-1', '珠宝配饰': 'jewel-1', '健康保健': 'health-1', '工业品': 'tool-1', '通用': 'gen-1', '其他': 'other-1' };
+    on('pubSubmitBtn', async function () {
+      var name = (($('pubName') || {}).value || '').trim();
+      var cat = ($('pubCat') || {}).value || '通用';
+      var dur = Math.max(5, Math.min(30, parseInt(($('pubDur') || {}).value, 10) || 15));
+      var struct = (($('pubStruct') || {}).value || '').trim();
+      if (!name) { toast('模板名称必填'); return; }
+      if (!cat) { toast('适用类目必填'); return; }
+      if (!dur || dur < 5 || dur > 30) { toast('视频时长必填（5–30秒）'); return; }
+      if (!struct) { toast('镜头结构必填'); return; }
+      if (!pubCoverFile) { toast('封面图必填：请先上传封面图'); return; }
+      if (!lockBtn('pubSubmitBtn')) return; // 连点不重复发布
+      try {
+        /* id 取现有最大值+1：按长度算会在删掉一条后再发布撞 id */
+        var id = userTpls.reduce(function (mx, u) { return Math.max(mx, Number(u.id) || 0); }, 1000) + 1;
+        var defBase = CAT_DEFAULT_IMG[cat] || 'toy-1';
+        var coverImg = pubCoverFile ? fileUrl(pubCoverFile.path) : ('assets/wall/' + defBase + '.jpg');
+        var coverProd = pubCoverFile ? fileUrl(pubCoverFile.path) : ('assets/wall/' + defBase + 'p.jpg');
+        var tpl = { id: id, name: name, cat: cat, dur: dur, img: coverImg, prodImg: coverProd, video: '', struct: struct, user: true };
+        userTpls.push(tpl);
+        var r = await window.api.saveUserTpls(userTpls);
+        if (!r || !r.ok) {
+          userTpls = userTpls.filter(function (u) { return u !== tpl; }); // 保存失败回滚，不谎报已发布
+          toast('模板保存失败，未发布：' + ((r && r.error) || '未知原因'));
+          return;
+        }
+        toast('模板「' + name + '」已发布到本机模板库（存在本机，重启客户端仍在——见模板管理）');
+        var pb2 = $('pubtplBadge');
+        if (pb2) pb2.textContent = '已发布 · 见模板管理';
+        renderTplWall();
+        navTo('tplmgr');
+      } catch (e) { toast('模板保存失败，未发布：' + ((e && e.message) || e)); }
+      finally { unlockBtn('pubSubmitBtn'); }
+    });
+    on('vmBatchDlBtn', function () {
+      var done = tasks.filter(function (t) { return selected[t.id] && t.outputPath && t.outputExists !== false; }); // 成片在本机即可下，不看 status
+      if (!done.length) { toast('请先勾选有成片的视频'); return; }
+      if (!lockBtn('vmBatchDlBtn')) return;
+      window.api.downloadTasksBatch(done.map(function(t){return t.id;})).then(function(r){ toast(r&&r.ok?('已批量下载 '+r.count+' 条到 '+r.dir):((r&&r.error)||'批量下载取消')); }).catch(function(e){ toast('批量下载失败：'+((e&&e.message)||e)); }).then(function(){ unlockBtn('vmBatchDlBtn'); updateVmHeader(); });
+    });
+    ['vmSearch','vmKindFilter','vmStatusFilter'].forEach(function(id){ var el=$(id); if(el) el.addEventListener('input',function(){renderVm();}); if(el) el.addEventListener('change',function(){renderVm();}); });
+    on('vmSelectAll', function () {
+      var el = $('vmSelectAll');
+      var on = !!(el && el.ch
