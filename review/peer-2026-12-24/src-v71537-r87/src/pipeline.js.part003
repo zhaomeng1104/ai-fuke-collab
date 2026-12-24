@@ -1,0 +1,283 @@
+ost !== undefined ? task.estCost : null);
+    task.progress = 2;
+    this.progress(task, '解析原片', 2, `原片 ${duration.toFixed(1)} 秒，用 ${model.name} 切成 ${segments.join('+')} 秒共 ${segments.length} 段${scenePlan && scenePlan.sceneSplit ? '（按镜头切点切分，阈值 ' + scenePlan.threshold + '，切点 ' + scenePlan.cuts.map((c) => c.toFixed(1)).join(' / ') + ' 秒）' : ''}${task.estCost !== null ? '，预估 ¥' + task.estCost.toFixed(2) : '，费用以预估接口为准（见下）'}${isLong ? '（长视频模式）' : ''}`);
+
+    task.segmentFiles = task.segmentFiles || {};
+    const segIdOf = (i) => `u${String(i + 1).padStart(2, '0')}`;
+    // 断点续跑：已生成的段不再重跑。先判断是不是全部段都已完成，
+    // 是就直接装配，连参考图上传都不用做（不用 key 也能走完这条路）。
+    const doneSeg = (i) => {
+      const segId = segIdOf(i);
+      const f = task.segmentFiles[segId];
+      try { return !!(f && fs.existsSync(f) && fs.statSync(f).size > 0); } catch { return false; }
+    };
+    const allDone = segments.every((_, i) => doneSeg(i));
+    if (allDone) {
+      this.progress(task, '断点续跑', 84, `全部 ${segments.length} 段之前都已生成，直接装配成片，不重复生成、不重复计费…`);
+      const takes = segments.map((_, i) => task.segmentFiles[segIdOf(i)]);
+      const { finalPath, duration: finalDuration, fellBack } = await this.trimAndAssemble(task, takes, qcDir, billDuration);
+      task.outputPath = finalPath;
+      task.finalDuration = +finalDuration.toFixed(1);
+      task.progress = 100;
+      task.needsRedo = [];
+      return { finalPath, duration: finalDuration, segments, estCost, fellBack };
+    }
+
+    this.progress(task, '准备参考图', 6, '上传参考图到 zzai（有效期约 24 小时）…');
+    const { refs, audioUrls } = await this.prepareRefs(task, dir, base, key, duration);
+    task.refs = task.refs || { role: !!refs.role, scene: !!refs.scene, prod: !!refs.prod };
+    this.progress(task, '场景锁定', 8, '按段抽原片首帧当 <Picture 1>（场景/人物/产品锁定，人物设定图只定人物、不当场景参考）…');
+    const segRefs = await this.prepareSegmentRefs(task, dir, base, key, duration, segments, segStarts);
+    task.segFirstFramePaths = segRefs.segFirstPaths;
+    // 任务 2：1:1 参考视频（@视频1）以前从没发给模型。能带视频的模型
+    // （Wan / Seedance 2.0 系 + MiniMax 系，见 refVideoUrlsFor 的守门条件）才上传，
+    // 整段原片只上传一次、各段复用同一个 URL；上传失败不拦生成，按旧
+    // 行为（无视频参考）继续，并在进度里如实说明。
+    // N-01：整条原片现在只当回落（某段片段失败时 Wan/MiniMax 回落到它；Seedance
+    // edit 没有片段就不发视频，不回落整条）。主力是下面的按段视频片段。
+    let refVideoUrl = null;
+    if (task.kind === 'r11') {
+      const m0 = models.getModel(modelKey);
+      const videoCapable = !m0.editMode && (m0.materials === 'content' || m0.materials === 'content+images' || m0.key === 'minimax' || m0.key === 'minimax-std');
+      if (videoCapable) {
+        try {
+          refVideoUrl = await this.uploadIfLocal(base, key, task.files.video);
+          // v7.4 诚实性：这里只说“已上传”，不承诺“会发给模型”——某段超
+          // 15 秒上限时 refVideoUrlsFor 不发视频（见下面按段就绪后的如实提示）。
+          if (refVideoUrl) this.progress(task, '准备参考图', 10, '参考视频已上传，正在按段准备视频片段…');
+        } catch (e) {
+          if (isAuthUploadError(e)) throw e; // 鉴权失败fail-fast,透传zzai点名,不软降级
+          this.progress(task, '准备参考图', 10, '参考视频上传失败（' + String((e && e.message) || e).slice(0, 60) + '），本次按无视频参考生成…');
+        }
+      }
+    }
+    // N-01 第一层：每段的完整视频片段（能带视频参考的模型才切：Wan /
+    // Seedance；MiniMax v7.4 起也切（每段 5/10/15 秒，都在 15 秒上限内）。
+    // 片段先切好、上传好，后面的费用预估和逐段生成都用它。
+    let segClipUrls = null;
+    if (task.kind === 'r11') {
+      const m0 = models.getModel(modelKey);
+      const videoCapable = m0.materials === 'content' || m0.materials === 'content+images' || m0.key === 'minimax' || m0.key === 'minimax-std';
+      if (videoCapable) {
+        const clips = await this.prepareSegmentClips(task, dir, base, key, duration, segments, segStarts);
+        segClipUrls = clips.segClipUrls;
+        task.segClipPaths = clips.segClipPaths;
+        const okClips = segClipUrls.filter(Boolean).length;
+        if (okClips) this.progress(task, '准备参考图', 10, `每段视频片段已就绪 ${okClips}/${segments.length} 段，生成时整段发给模型…`);
+        /* Seedance edit 模式没片段就不是 edit：旧版静默降级普通
+           multi 照样提交扣费，提示词还引用不存在的 @视频1。 */
+        if (m0.editMode && okClips < segments.length) {
+          throw new Error('Seedance 2.5 edit 模式有 ' + (segments.length - okClips)
+            + ' 段参考视频片段没准备好，已停下未提交、未扣费。检查网络/原视频后重试，或换 Wan 3.0 线路');
+        }
+        // v7.4 诚实性：如实说清哪些段真带视频、哪些段没带。某段没片段
+        // 但段长 ≤15 秒时 refVideoUrlsFor 会回落到整条原片，仍算带视频；
+        // 只有段长超 15 秒上限的段才真没视频（模型只看首帧图+替换图）。
+        const cap = m0.secondsMaxWithRefVideo || m0.secondsMax;
+        const noVideoSegs = segments.map((s, i) => (s > cap ? i + 1 : null)).filter((x) => x !== null);
+        const coveredSegs = segments.length - noVideoSegs.length;
+        if (noVideoSegs.length) {
+          this.progress(task, '准备参考图', 10, `注意：第 ${noVideoSegs.join('、')} 段超过 ${cap} 秒（带视频参考的上限），这 ${noVideoSegs.length} 段发不出去参考视频，只按首帧图+替换图生成；其余 ${coveredSegs} 段正常带视频参考。`);
+        } else if (!okClips && !refVideoUrl) {
+          this.progress(task, '准备参考图', 10, '参考视频没能上传（片段与整条都失败），本次全部按无视频参考生成…');
+        }
+      }
+    }
+    const parallelMode = isParallelTask(task) && segments.length > 1;
+    this.progress(task, '准备参考图', 10, parallelMode
+      ? '参考图已就绪，开始一起生成（几段同时提交，每段同一套参考图 + 人物/产品锁定句）…'
+      : '参考图已就绪，开始逐段生成…');
+
+    const env = { base, key, segsDir, refs, audioUrls, segments, lines,
+      segFirstUrls: segRefs.segFirstUrls, prodUrl: segRefs.prodUrl,
+      productLock: segRefs.productLock, starts: segRefs.starts, refVideoUrl, segClipUrls,
+      sceneSplit: !!(scenePlan && scenePlan.sceneSplit) };
+    /* 每段真实输入先建好，预估与付费前校验共用同一口径（逐段模式
+       第 2 段起占位尾帧模拟锚点图数）。旧版预估按段长分组取首段
+       输入，同段长但图数/视频数不同的段价格被首段代表，低估。 */
+    const segInputs = [];
+    for (let i = 0; i < segments.length; i++) {
+      const dummyTail = (!parallelMode && i > 0) ? 'https://preflight.invalid/tail-anchor.png' : null;
+      segInputs.push(await this.buildSegmentInputs(task, env, i, dummyTail));
+    }
+    const pendingIdx = segments.map((_, i) => i)
+      .filter((i) => !doneSeg(i) && !(task.segmentTaskIds && task.segmentTaskIds[segIdOf(i)]));
+    let remainingCost = null;
+    if (modelKey === 'minimax') {
+      remainingCost = exactCost(pendingIdx.reduce((a, i) => a + segments[i], 0), task.quality, modelKey);
+      if (!pendingIdx.length) remainingCost = 0;
+    }
+    // 非 MiniMax 模型没有固定单价：正式提交前先调一次 /estimate 预估
+    // （不创建任务、不预扣、不收费），预估失败也不拦生成，只如实记录，
+    // 费用以每段终态 usage.amount 实扣为准。段长不同价不同：按不同段长
+    // 各估一次再按段数加总（同段长同价，只调一次），不用“首段价 × 段数”
+    // 糊弄不等长的段。
+    if (modelKey !== 'minimax') {
+      try {
+        // 按不同段长各估一次再按段数加总（同段长同价，只调一次），不用
+        // “首段价 × 段数”糊弄不等长的段。每种段长用该段长第一段的真实输入
+        // （本段首帧 + 本段视频片段 + 替换图 + 场景锚点）问价，和提交同口径。
+        const bySig = {};
+        segments.forEach((sec, idx) => {
+          const inp = segInputs[idx];
+          const sig = [sec, inp.images.length, (inp.videoUrls || []).length, audioUrls.length].join('|');
+          (bySig[sig] = bySig[sig] || []).push(idx);
+        });
+        let total = 0, remaining = 0, approx = false, estOk = true, estNote = '';
+        for (const idxs of Object.values(bySig)) {
+          const oneInput = segInputs[idxs[0]];
+          const one = await zzai.estimateVideo(base, key, {
+            modelKey, prompt: oneInput.prompt, imageUrls: oneInput.images,
+            // 预估要和提交同口径：带视频参考时 Wan 价翻倍，不带视频估会低估
+            videoUrls: oneInput.videoUrls, audioUrls,
+            seconds: segments[idxs[0]], resolution: task.quality, ratio: task.ratio,
+          });
+          if (one.ok && one.amount !== null && one.amount !== undefined && isFinite(Number(one.amount))) {
+            total += Number(one.amount) * idxs.length;
+            remaining += Number(one.amount) * idxs.filter((i) => pendingIdx.includes(i)).length;
+            if (one.approximate) approx = true;
+          } else { estOk = false; estNote = one.note || ''; break; }
+        }
+        if (estOk) {
+          task.estimate = { ok: true, amount: +(total / segments.length).toFixed(4), approximate: approx };
+          remainingCost = Math.round(remaining * 100) / 100;
+          task.estCost = +total.toFixed(2);
+          this.progress(task, '费用预估', 11, `${model.name} 预估：合计约 ¥${task.estCost.toFixed(2)}（${segments.length} 段${approx ? '，约数' : ''}），失败不扣费，成功按实际扣费结算…`);
+        } else {
+          task.estimate = { ok: false, note: estNote || ('以区间价为准：' + model.priceRange) };
+          this.progress(task, '费用预估', 11, `${model.name} 预估接口未返回金额（${task.estimate.note}），继续生成，费用以实际扣费为准…`);
+        }
+      } catch (e) {
+        task.estimate = { ok: false, note: '预估接口调用失败：' + (e.message || String(e)) };
+        this.progress(task, '费用预估', 11, `${model.name} 预估接口调不通（${(e.message || String(e)).slice(0, 80)}），继续生成，费用以实际扣费为准…`);
+      }
+    }
+    /* 框架拆解费并入总价展示（已在建任务时发生，剩余闸门不重复算） */
+    {
+      const kd = task.kindData || {};
+      const decompExecuted = task.kind === 'frame'
+        && (kd.decomposeExecuted === true || String(kd.decomposeNote || '').includes('真拆解'));
+      const feeBd = tplDecompose.decomposeFeeBreakdown({
+        executed: decompExecuted, copies: kd.copyTotal || kd.count || 1 });
+      task.decomposeFeeBreakdown = feeBd;
+      if (decompExecuted && task.estCost !== null && task.estCost !== undefined
+        && !task.decomposeFeeEst) {
+        task.decomposeFeeEst = feeBd.perCopy;
+        task.estCost = Math.round((task.estCost + feeBd.perCopy) * 100) / 100;
+      } else if (!decompExecuted) task.decomposeFeeEst = 0;
+    }
+    /* 付费前预览硬校验（dryRun）：正式提交前把每段提示词全文、镜数、
+       参考图/视频/音频数、费用与配额上限核一遍，超限阻断中文报错，
+       未提交未扣费。逐段模式第 2 段起用占位尾帧 URL 模拟尾帧锚点
+       （https 直通不上传），预览的提示词/图片数与真提交同口径；
+       一起生成不带尾帧。校验结果存 task.preflight 供核对。 */
+    {
+      const bal = await fetchProviderBalance(this.store, 'zzai');
+      if (bal.note) this.progress(task, '付费前校验', 11, bal.note + '…');
+      const spentSoFar = Math.round(Object.values(task.segmentSpent || {})
+        .reduce((a, n) => a + (Number(n) || 0), 0) * 100) / 100;
+      const pf = preflight.assertPreflight({
+        modelKey, segments, lines, provider: 'zzai', group: model.group,
+        resolution: task.quality, ratio: task.ratio,
+        roleImageCount: ((refs && refs.roleList) || []).length,
+        productImageCount: ((refs && refs.prodList) || []).length,
+        sceneImageCount: ((refs && refs.sceneList) || []).length,
+        r11Set: task.kind === 'r11' ? ((task.kindData || {}).r11Set || undefined) : undefined,
+        editMode: !!((task.kindData || {}).editMode), extendMode: !!((task.kindData || {}).extendMode),
+        hasChange: task.kind !== 'r11' ? undefined
+          : (((refs && refs.roleList) || []).length > 0 || ((refs && refs.prodList) || []).length > 0
+            || !!((task.kindData || {}).editMode || (task.kindData || {}).extendMode)
+            || !!((task.kindData || {}).dialogue_new || (task.kindData || {}).dialogueNew)),
+        dialogue_new: (task.kindData || {}).dialogue_new,
+        dialogueNew: (task.kindData || {}).dialogueNew,
+        prompts: segInputs.map((s) => s.prompt),
+        shotCount: (scenePlan && scenePlan.sceneSplit && Array.isArray(scenePlan.cuts)) ? scenePlan.cuts.length + 1 : segments.length,
+        countsPerSegment: segInputs.map((s) => ({
+          images: s.images.length, videos: (s.videoUrls || []).length, audios: (audioUrls || []).length,
+        })),
+        estCost: remainingCost,
+        totalEstCost: (task.estCost !== null && task.estCost !== undefined) ? task.estCost : null,
+        maxCost: task.maxCost ? Math.max(0, Math.round((task.maxCost - spentSoFar) * 100) / 100) : null,
+        balance: bal.balance,
+        requireCostKnown: !!task.maxCost,
+        refTruncationNote: task.refTruncationNote || '',
+        genMode: parallelMode ? 'parallel' : 'serial',
+      });
+      task.preflight = pf.preview;
+      this.progress(task, '付费前校验', 11, preflight.formatPreflightSummary(pf) + '…');
+    }
+    /* v7.7 生成方式：一起生成（parallel）几段同时提交、并发上限 4 段，
+       不等上一段尾帧；逐段生成（默认）保持原有尾帧衔接顺序，行为不变。
+       单段任务两种方式一样，走逐段路径。费用口径不变（段数单价相同）。 */
+    let takes;
+    if (parallelMode) {
+      takes = await this.runSegmentsParallel(task, env, doneSeg, segIdOf);
+    } else {
+    takes = [];
+    let prevLastFrame = null;
+    for (let i = 0; i < segments.length; i++) {
+      if (this.isCancelled()) throw new Error('已取消');
+      const sec = segments[i];
+      const segId = segIdOf(i);
+      const pct = 12 + Math.round((i / segments.length) * 68);
+      // 断点续跑：这段之前已生成 → 跳过生成，只复用成片，
+      // 并从它身上抽末帧给下一段当衔接帧。失败/没跑过的段照常生成。
+      if (doneSeg(i)) {
+        const outFile = task.segmentFiles[segId];
+        takes.push(outFile);
+        this.progress(task, '批量生成', pct, `第 ${i + 1}/${segments.length} 段已完成，断点续跑跳过，不重复生成、不重复计费…`);
+        prevLastFrame = await this.takeLastFrame(task, segsDir, segId, outFile, i, segments.length, pct);
+        task.progress = pct + 2;
+        continue;
+      }
+      /* 单段瞬时失败退避重试（指数退避+抖动，最多 2 次）：只有台账
+         证明不会重复提交时才自动重试（shouldAutoRetrySegment），
+         结果未知/终态/确定性错误不重试。 */
+      let gen = null, lastErr = null;
+      for (let attempt = 0; attempt < SEGMENT_MAX_ATTEMPTS; attempt++) {
+        try { gen = await this.generateSegment(task, env, i, prevLastFrame); break; }
+        catch (e) {
+          lastErr = e;
+          if (attempt + 1 < SEGMENT_MAX_ATTEMPTS && shouldAutoRetrySegment(task, segId, e) && !this.isCancelled()) {
+            const delay = backoff.backoffDelay(attempt, { baseMs: 10000, capMs: 60000, retryAfterMs: e.retryAfterMs || 0 });
+            this.progress(task, '批量生成', pct, `第 ${i + 1}/${segments.length} 段遇到瞬时失败（${String(e && e.message || e).slice(0, 50)}），${Math.round(delay / 1000)} 秒后退避重试（第 ${attempt + 1} 次，不重复提交）…`);
+            await sleep(delay);
+            continue;
+          }
+          throw e;
+        }
+      }
+      if (!gen) throw lastErr;
+      const { outFile, cost } = gen;
+      recordSegmentSpent(task, segId, cost);
+      takes.push(outFile);
+      task.segmentFiles[segId] = outFile;
+      prevLastFrame = await this.takeLastFrame(task, segsDir, segId, outFile, i, segments.length, pct);
+      task.progress = pct + 2;
+    }
+    }
+
+    const { finalPath, duration: finalDuration, fellBack } = await this.trimAndAssemble(task, takes, qcDir, billDuration);
+    task.outputPath = finalPath;
+    task.finalDuration = +finalDuration.toFixed(1);
+    task.progress = 100;
+    task.needsRedo = [];
+    const fbNote = fellBack ? `（你选的文件夹写不进去，成片已改存到默认文件夹 ${task.outputDirUsed}）` : '';
+    this.progress(task, '已完成', 100, `成片 ${finalDuration.toFixed(1)} 秒，已保存到 ${finalPath}${fbNote}`);
+    return { finalPath, duration: finalDuration, segments, estCost, fellBack };
+  }
+
+}
+
+/* v7.10 多图顺序（纯函数，单测覆盖）：替换图顺序恒为 商品图（全部）→
+   角色图（全部）→ 场景图，与渲染层提示词 @图片N 编号一致；cap 为当前
+   线路实际带图上限（沧元 9 全带，其他线 6，见 app.js r11ImgCap），
+   超出按序截取。lists 缺失时回落单图（老任务）。 */
+function orderRefImages(prodList, roleList, scene, cap) {
+  const prod = (Array.isArray(prodList) && prodList.length) ? prodList.filter(Boolean) : [];
+  const role = (Array.isArray(roleList) && roleList.length) ? roleList.filter(Boolean) : [];
+  const scenes = Array.isArray(scene) ? scene.filter(Boolean) : (scene ? [scene] : []);
+  const all = [...prod, ...role, ...scenes];
+  return cap ? all.slice(0, cap) : all;
+}
+module.exports = { Pipeline, recordSegmentDownload, isAuthUploadError, fetchProviderBalance, sourceFingerprint, isTransientError, shouldAutoRetrySegment, recordSegmentSpent, isParallelTask, PARALLEL_CONCURRENCY, personLockSentence, productLockSentence, orderRefImages, withTimeout, withHeartbeat, probeVideoWithTimeout, findLocalFinal, adoptLocalFinal, localFinalCandidateDirs, RECONCILE_STATUS_TIMEOUT_MS, LOCAL_PROBE_TIMEOUT_MS };
