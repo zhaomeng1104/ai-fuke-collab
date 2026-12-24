@@ -1,0 +1,538 @@
+.getModel(modelKey);
+  let duration = Number(draft.duration) || 0;
+  const count = Math.min(50, Math.max(1, parseInt(draft.count, 10) || 1));
+  /* v7.15.35 反推逐段绑定：kindData.segmentPrompts 与 segmentSeconds
+     必须同长、每段落在模型可提交范围，总时长=各段和（可超单段上限，
+     运行时逐段生成拼接）；对不上建任务前拦截明示，绝不让段提示词错位。
+     外部线只接 template 用途模型（muse2/kling等走多段plan+assemble），
+     复刻专用线（omni等）不接生成类任务。 */
+  const segPrompts = draft.kindData && Array.isArray(draft.kindData.segmentPrompts)
+    ? draft.kindData.segmentPrompts.map((x) => String(x || '')) : null;
+  let segPlan = null;
+  if (segPrompts && segPrompts.length) {
+    if (segPrompts.some((x) => !x.trim())) return { ok: false, error: '反推逐段提示词有空段，已拦下未建任务、未扣费' };
+    const segSecs = draft.kindData.segmentSeconds;
+    if (!Array.isArray(segSecs) || segSecs.length !== segPrompts.length) {
+      return { ok: false, error: '反推段提示词 ' + segPrompts.length + ' 段与段时长 ' + (Array.isArray(segSecs) ? segSecs.length : 0) + ' 段对不上，已拦下未建任务、未扣费（防段提示词错位）' };
+    }
+    if (models.isExternalModel(modelKey) && !models.modelSupportsPurpose(modelKey, 'template')) {
+      return { ok: false, error: model.name + ' 是复刻专用线，不能接反推重新生成；请换 Muse Video 2.0 / Seedance / Wan 等生成模型。已拦下未建任务、未扣费' };
+    }
+    segPlan = models.planSegmentPrompts(modelKey, segSecs);
+    if (segPlan.error) return { ok: false, error: segPlan.error };
+    duration = segPlan.target;
+    draft.kindData = { ...draft.kindData, segmentSeconds: segPlan.segmentSeconds, targetSeconds: segPlan.target };
+  } else {
+    const secErr = models.validateSeconds(modelKey, duration, false);
+    if (secErr) return { ok: false, error: secErr };
+  }
+  const refImages = (Array.isArray(draft.refImages) ? draft.refImages : []).filter((r) => r && r.path).slice(0, 9);
+  const matErr = models.validateMaterials(modelKey, refImages.length, 0, 0);
+  if (matErr) return { ok: false, error: matErr };
+  /* 编导费落任务：提示词与主进程编导缓存的脚本一致时，按 usage 实算
+     编导费记进 kindData.directorFeeEst，运行时总价 = 生成费 + 编导费，
+     不被 plan.cost/result.cost 覆盖少报（estCost 本已含编导费）。 */
+  let directorFeeEst = 0;
+  const draftPrompt = String((draft.kindData && draft.kindData.prompt) || '').trim();
+  if (draftPrompt) {
+    sdDirectorCacheLoad();
+    for (const v of sdDirectorCache.values()) {
+      if (String(v.prompt || '').trim() === draftPrompt) { directorFeeEst = directorFeeFromUsage(v.usage); break; }
+    }
+  }
+  const created = [];
+  const createdRaw = [];
+  for (let i = 0; i < count; i++) {
+    const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + i;
+    const files = { video: '', refList: [] };
+    let copyErr = '';
+    for (let j = 0; j < refImages.length; j++) {
+      try { files.refList.push(await copyIntoTask(id, refImages[j].path, 'ref_' + (j + 1))); } catch (e) { copyErr = (e && e.message) || String(e); /* 单张失败继续抄其余张 */ }
+    }
+    // 传了参考图却一张都没抄进来（源文件读不到/被删/路径不对）：不要建一个
+    // 注定 400 的任务，直接报错让用户重传。之前这里静默忽略，任务建出来
+    // 跑到提交时才被平台 400（2026-12-07 用户实测：模板 Seedance 2.0 传了
+    // 产品图，请求里却没有参考素材）。
+    if (refImages.length > 0 && files.refList.length === 0) {
+      // 原子性：整批没建成就不留半批任务/目录（旧版先建的已进列表，
+      // 界面报失败、列表里却冒出任务，幂等重试还会回放半批）
+      removeTaskDir(id);
+      createdRaw.forEach((t) => removeTaskDir(t.id));
+      return { ok: false, error: '参考图复制失败' + (copyErr ? '（' + copyErr + '）' : '') + '：请重新上传产品图再提交' };
+    }
+    const task = {
+      id,
+      createRequestId: draft.clientRequestId || '',
+      name: draft.name || (kind === 'tpl' ? '模板生视频' : kind === 'prod' ? '商品生视频' : '视频生成'),
+      sourceName: '',
+      sourceDuration: duration,
+      mode: 'short',
+      kind,
+      kindData: directorFeeEst
+        ? { ...(draft.kindData || {}), directorFeeEst }
+        : (draft.kindData || {}),
+      extraFeeEst: directorFeeEst || undefined,
+      segments: segPlan ? segPlan.segmentSeconds.slice() : [duration],
+      segLines: segPlan ? segPlan.segmentSeconds.map(() => '') : [''],
+      model: model.name,
+      modelKey,
+      maxCost: draft.maxCost !== undefined && draft.maxCost !== null && draft.maxCost !== '' ? Number(draft.maxCost) : null,
+      voice: '',
+      voiceSample: '',
+      script: (draft.kindData && draft.kindData.prompt) || '',
+      ratio: draft.ratio || '9:16',
+      quality: draft.quality || '768p',
+      changes: {},
+      keepTexts: [],
+      refs: {},
+      refNames: { list: refImages.map((r) => r.name) },
+      confirmed: true,
+      overrides: {},
+      estCost: draft.estCost !== undefined && draft.estCost !== null ? Number(draft.estCost) : (segPlan && segPlan.cost !== null ? segPlan.cost : (models.isExternalModel(modelKey) ? models.planExternalSegments(modelKey, duration).cost : null)),
+      spent: null,
+      status: 'waiting',
+      progress: 0,
+      failReason: '',
+      segmentFiles: {},
+      needsRedo: [],
+      outputPath: '',
+      finalDuration: null,
+      createdAt: new Date().toLocaleString('zh-CN'),
+    };
+    task.files = files;
+    createdRaw.push(task);
+    created.push(publicTask(task));
+  }
+  for (let i = createdRaw.length - 1; i >= 0; i--) store.tasks.unshift(createdRaw[i]);
+  store.saveTasks();
+  // 新建任务要立刻推给界面，否则任务列表里看不见（onTaskChanged 会把它合并进本地列表并重画）
+  created.forEach(function (t) { send('task:changed', t); });
+  return { ok: true, tasks: created };
+}
+
+/* v7.4 缺口 3：建任务/预览的分段要与运行时一致。pipeline.run 里 1:1 任务
+   会按镜头切点重切（N-01，planSegmentsForVideo），但 create-tasks 与
+   preview-segments 之前一直用 planSegments 按时间均匀切——15.09 秒靴子
+   原片建任务时显示 [16]、运行时却是 [3,2,7,4]，用户看到的分段与实际
+   跑的不一样，费用口径也跟着错（[16] 段超 15 秒上限不带视频参考）。
+   这里与 pipeline.run 同口径：只有 kind==='r11' 才按镜头切（其他 kind
+   运行时不重切，保持均匀切）；检测不到切点/失败时 planSegmentsForVideo
+   自动回落均匀切，不拦建任务。返回 { segments, starts, sceneSplit }，
+   starts 是整数切点累计值（按镜头切时）或 segOrigStarts 比例映射值（回落时）。 */
+async function planTaskSegments(videoPath, duration, modelKey, mode, segLen) {
+  const { segOrigStarts } = require('./planner');
+  const isLong = mode === 'long';
+  const m = models.getModel(modelKey);
+  // v7.8 沧元线：按条计费，绝不按镜头切（切一段多扣 ¥2.50）；
+  // ≤45 秒一条直出，>45 秒均匀切 ≤45 秒段，与 pipeline.runCangyuan 同口径
+  if (models.isExternalModel(modelKey)) {
+    const plan = models.planExternalSegments(modelKey, duration);
+    const segments = plan ? plan.segmentSeconds : null;
+    return { segments, starts: segments ? segOrigStarts(duration, segments) : [], sceneSplit: false };
+  }
+  const cap = m.secondsMaxWithRefVideo || m.secondsMax;
+  const maxSeg = isLong && segLen ? Math.min(segLen, cap) : cap;
+  const plan = await planSegmentsForVideo(videoPath, duration, modelKey, { long: isLong, segLen, maxSeg });
+  return plan;
+}
+
+
+async function createToolTasks(draft) {
+  const kind = draft.kind;
+  const videos = (Array.isArray(draft.videos) ? draft.videos : []).filter((v) => v && v.path);
+  if (!videos.length) return { ok: false, error: '先上传视频或解析抖音链接' };
+  if (videos.length > 50) return { ok: false, error: '一次最多 50 条视频' };
+  const created = [];
+  const createdRaw = [];
+  const fail = (error, curId) => {
+    if (curId) removeTaskDir(curId);
+    createdRaw.forEach((t) => removeTaskDir(t.id));
+    return { ok: false, error };
+  };
+  for (const v of videos) {
+    /* 时长/大小传 0/NaN/缺失不能绕过范围校验：先按真实文件实测
+       （stat 大小 + probe 时长），仍读不到直接拦下未建任务。 */
+    let duration = Number(v.duration) || 0;
+    let sizeMB = v.size ? Number(v.size) / 1024 / 1024 : (Number(v.sizeMB) || 0);
+    if (!(sizeMB > 0)) { try { sizeMB = fs.statSync(v.path).size / 1024 / 1024; } catch { sizeMB = 0; } }
+    if (!(duration > 0)) {
+      const info = await probeVideoWithTimeout(v.path).catch(() => null);
+      duration = (info && Number(info.duration)) || 0;
+    }
+    if (!(duration > 0) || !(sizeMB > 0)) {
+      return fail('读不到视频时长/大小（文件可能损坏或不存在），已拦下未建任务、未扣费，请换一条视频');
+    }
+    if (kind === 'swap') {
+      if (duration < 5 || duration > 300) return fail('角色替换视频须 5–300 秒（15秒一段分段拼接），当前约 ' + duration.toFixed(1) + ' 秒');
+      if (sizeMB > 150) return fail('角色替换视频不能超过 150MB');
+      if (!draft.refs || (!draft.refs.role && !(draft.refs.roleList||[]).length)) return fail('角色替换必须上传人物图片');
+    } else {
+      if (duration < 3 || duration > 3600) return fail('视频须 3–3600 秒，当前约 ' + duration.toFixed(1) + ' 秒');
+      if (sizeMB > 255) return fail('视频不能超过 255MB');
+    }
+    const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + created.length;
+    const files = { video: '' };
+    try { files.video = await copyIntoTask(id, v.path, 'source'); } catch (e) { return fail('复制原视频失败：' + e.message, id); }
+    if (kind === 'swap' && draft.refs && (draft.refs.role || (draft.refs.roleList||[]).length)) {
+      try {
+        const list = (draft.refs.roleList && draft.refs.roleList.length ? draft.refs.roleList : [draft.refs.role]).slice(0,9);
+        files.refRoleList = [];
+        const roleImgs = list.filter((x) => x && x.path);
+        for (let i = 0; i < roleImgs.length; i++) files.refRoleList.push(await copyIntoTask(id, roleImgs[i].path, 'ref_role_' + (i + 1)));
+        files.refRole = files.refRoleList[0];
+        if (!files.refRole) return fail('复制人物图片失败：请重新上传', id);
+      } catch (e) { return fail('复制人物图片失败：' + e.message, id); }
+    }
+    const modelKey = kind === 'swap' ? (draft.modelKey === 'zzai-charswap' ? 'zzai-charswap' : 'cangyuan-omni') : '';
+    const plan = kind === 'swap' ? models.planExternalSegments(modelKey, duration || 15) : null;
+    const kd = { ...(draft.kindData || {}) };
+    if (kind === 'swap' && !kd.prompt) kd.prompt = '仅替换视频中的主体人物，严格保持原视频的动作姿态、表情、光线和背景环境完全不变';
+    const task = {
+      id,
+      createRequestId: draft.clientRequestId || '',
+      name: draft.name || (kind === 'swap' ? '角色替换' : kind === 'wm' ? '去水印' : '去字幕') + ' · ' + String(v.name || '').replace(/\.[^.]+$/, ''),
+      sourceName: v.name || '', sourceDuration: duration, mode: 'short', kind, kindData: kd,
+      segments: plan ? plan.segmentSeconds : null, segLines: [],
+      model: kind === 'swap' ? models.getModel(modelKey).name : '本机处理', modelKey,
+      maxCost: null, voice: '', voiceSample: '', script: kd.prompt || '',
+      ratio: draft.ratio || kd.ratio || '9:16', quality: draft.quality || kd.quality || (kind === 'swap' ? (modelKey === 'zzai-charswap' ? '768p' : '720p') : '原画质'),
+      changes: {}, keepTexts: [], refs: {}, refNames: { role: draft.refs && draft.refs.role ? draft.refs.role.name + ((draft.refs.roleList||[]).length>1?' 等 '+draft.refs.roleList.length+' 张':'') : '' },
+      confirmed: true, overrides: {}, estCost: plan ? plan.cost : 0, spent: null,
+      status: 'waiting', progress: 0, failReason: '', segmentFiles: {}, segmentTaskIds: {}, segmentRequestIds: {},
+      needsRedo: [], outputPath: '', finalDuration: null, createdAt: new Date().toLocaleString('zh-CN'),
+    };
+    task.files = files;
+    createdRaw.push(task);
+    created.push(publicTask(task));
+  }
+  for (let i = createdRaw.length - 1; i >= 0; i--) store.tasks.unshift(createdRaw[i]);
+  store.saveTasks();
+  created.forEach(function (t) { send('task:changed', t); });
+  return { ok: true, tasks: created };
+}
+
+ipcMain.handle('create-tasks', async (_e, rawDraft) => {
+  if (!isPlainObj(rawDraft)) return { ok: false, error: '任务参数格式不对' };
+  const draft = rawDraft;
+  /* 建任务入口先拦未知 modelKey 与负数/NaN 费用：必须在框架真拆解
+     （付费）与抄文件之前，写错线路不回落 Wan、不先花拆解费。
+     swap 只认极速版/omni 两条线，传别的已知模型也不静默改 omni；
+     wm/sub 本机处理无模型，不查。 */
+  const costErr0 = costFieldsError(draft);
+  if (costErr0) return { ok: false, error: costErr0 };
+  if (draft.kind === 'swap') {
+    if (draft.modelKey && draft.modelKey !== 'zzai-charswap' && draft.modelKey !== 'cangyuan-omni') {
+      return { ok: false, error: '角色替换只支持 zzai 角色替换极速版 / 沧元 omni，收到 ' + draft.modelKey + '，已拦下未建任务、未扣费' };
+    }
+  } else if (draft.kind !== 'wm' && draft.kind !== 'sub') {
+    const mkErr0 = unknownModelError(draft.modelKey);
+    if (mkErr0) return { ok: false, error: mkErr0 };
+  }
+  /* 定稿A 主进程权威校验：反推重新生成只认已存任务快照，不信任
+     renderer 的 confirmed/selectedRevTaskId/segments 副本；绕过 UI
+     直接 IPC 同样拦截，legacy 在建任务/自动开始前拦下。 */
+  const revSrcId = draft.revSourceTaskId || (draft.kindData && draft.kindData.revSourceTaskId);
+  if (revSrcId || (draft.kindData && draft.kindData.revRegen)) {
+    const req = revguard.validateRevRequest(store.tasks, draft, models.getModel(draft.modelKey),
+      (pp) => fs.existsSync(pp));
+    if (!req.ok) return { ok: false, error: req.error, code: req.code };
+    const src = req.source, v = req.validation;
+    draft.duration = req.duration;
+    draft.refImages = req.refImages; /* 强制快照商品图，不信任 renderer refImages */
+    /* 逐段生成时段提示词/段时长以已存快照为准覆盖 renderer 副本，
+       防错位串段；用户改过提示词的单段生成不覆盖（legacy 已在上面拦） */
+    if (draft.kindData && Array.isArray(draft.kindData.segmentPrompts) && draft.kindData.segmentPrompts.length) {
+      draft.kindData = { ...draft.kindData, revRegen: true, revSourceTaskId: src.id,
+        segmentPrompts: v.segmentPrompts, segmentSeconds: v.segmentSeconds, targetSeconds: v.totalSeconds };
+      draft.duration = v.totalSeconds;
+    }
+  }
+  /* 生产者幂等（BullMQ jobId 式去重）：同一次提交意图带同一个
+     clientRequestId，重复调用（连点/重试）直接回放已建任务，
+     不再建第二个任务、更不会重复走框架拆解等付费步骤。 */
+  if (draft && draft.clientRequestId) {
+    const existing = store.tasks.filter((t) => t.createRequestId === draft.clientRequestId);
+    if (existing.length) return { ok: true, tasks: existing.map(publicTask), idempotentReplay: true };
+  }
+  // draft: { videos:[{path,name,duration}], voice:{path,name}|null, refs:{role,scene,prod}, ...表单字段 }
+  // 生成类（gen/tpl/prod）没有原视频，走直出建任务；其余（short/long/frame/r11）走复刻建任务
+  if (draft.kind === 'gen' || draft.kind === 'tpl' || draft.kind === 'prod') return createGenerationTasks(draft);
+  if (draft.kind === 'swap' || draft.kind === 'wm' || draft.kind === 'sub') return createToolTasks(draft);
+  const videos = (Array.isArray(draft.videos) ? draft.videos : []).filter((v) => v && v.path);
+  if (!videos.length) return { ok: false, error: '先上传视频或解析抖音链接' };
+  if (videos.length > 50) return { ok: false, error: '一次最多 50 条视频' };
+  const created = [];
+  const createdRaw = [];
+  const frameTotal = draft.kind === 'frame' ? Math.min(50, Math.max(1, parseInt((draft.kindData||{}).count,10)||1)) : 1;
+  // 框架真拆解：有zzai key时逐镜视觉描述+ASR，再按产品重写；失败回落本地提示词并明示
+  let frameDecomp = null, frameDecompNote = '', frameDecompExecuted = false, frameDecompFee = null;
+  if (draft.kind === 'frame' && videos[0]) {
+    if (store.apiKey) {
+      try {
+        const base0=(store.settings.baseUrl||zzai.DEFAULT_BASE).replace(/\/$/,'');
+        const dec = await tplDecompose.decomposeTemplate({ videoPath:videos[0].path, tplId:'frame-'+Date.now(), structText:'', base:base0, key:store.apiKey, workDir:path.join(store.tasksDir,'frame-decomp-'+Date.now()) });
+        frameDecompExecuted = true;
+        frameDecompFee = tplDecompose.decomposeFeeBreakdown({ executed: true, shots: dec.shots.length, asrSeconds: dec.asrSeconds || dec.duration, copies: frameTotal });
+        const shotText = dec.shots.map(s=>'镜头'+s.index+'（'+s.start+'-'+s.end+'秒）：'+(s.desc||'')+(s.dialogue?' 台词：'+s.dialogue:'')).join('\n');
+        const rw = await zzai.chatText(base0, store.apiKey, [
+          {role:'system',content:'你是带货短视频编导。按对标分镜结构为用户产品重写逐镜画面与台词，只保留镜头顺序/节奏/运镜，人物场景商品全部换成用户产品，禁止出现对标原产品。输出逐镜文本。'},
+          {role:'user',content:'用户产品提示词：\n'+((draft.kindData||{}).prompt||'')+'\n\n对标逐镜拆解：\n'+shotText}],{});
+        const txt = String((rw&&(rw.text||rw.content))||'').trim();
+        if (txt) { frameDecomp = txt; frameDecompNote='真拆解重写：'+dec.shots.length+'镜视觉描述+ASR后AI重写（'+frameDecompFee.note+'，已计入预计费用）'; }
+        else frameDecompNote='拆解完成但重写为空，已回落本地提示词（拆解已执行，'+frameDecompFee.note+'）';
+      } catch(e){ frameDecompNote='真拆解失败（'+String(e.message||e).slice(0,80)+'），已回落本地提示词，分解费¥0不收（已发生的平台费用以账单为准）'; }
+    } else frameDecompNote='未配zzai key，框架提示词为本地组装，未执行拆解、分解费¥0不收';
+  }
+  for (const v of videos) {
+   for (let copyIdx = 0; copyIdx < frameTotal; copyIdx++) {
+    const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + copyIdx;
+    const files = { video: '' };
+    try { files.video = await copyIntoTask(id, v.path, 'source'); } catch (e) {
+      removeTaskDir(id);
+      createdRaw.forEach((t) => removeTaskDir(t.id));
+      return { ok: false, error: '复制原视频失败：' + e.message };
+    }
+    if (draft.voice && draft.voice.path) { try { files.voice = await copyIntoTask(id, draft.voice.path, 'voice'); } catch { /* 忽略 */ } }
+    for (const k of ['role', 'scene', 'prod']) {
+      if (draft.refs && draft.refs[k] && draft.refs[k].path) { try { files['ref' + k[0].toUpperCase() + k.slice(1)] = await copyIntoTask(id, draft.refs[k].path, 'ref_' + k); } catch { /* 忽略 */ } }
+    }
+    // v7.10：1:1 商品/角色多图（refs.prodList/roleList，含首图）：全部抄进
+    // 任务目录，流水线按 商品图在前、角色图在后 顺序上传带图；首图与上面
+    // refProd/refRole 同一张（旧字段保留，老任务/其他页不受影响）。
+    for (const [listKey, fileKey, prefix] of [['prodList', 'refProdList', 'ref_prod_'], ['roleList', 'refRoleList', 'ref_role_'], ['sceneList', 'refSceneList', 'ref_scene_']]) {
+      const list = (draft.refs && Array.isArray(draft.refs[listKey])) ? draft.refs[listKey].slice(0, 9) : [];
+      if (!list.length) continue;
+      files[fileKey] = [];
+      for (const img of list) {
+        if (!img || !img.path) continue;
+        try { files[fileKey].push(await copyIntoTask(id, img.path, prefix + (files[fileKey].length + 1))); } catch { /* 单张失败继续抄其余张 */ }
+      }
+      if (!files[fileKey].length) delete files[fileKey];
+    }
+    // F-05：框架页第 2 张起的商品图之前只进 kindData.refImages“留档”，主进程
+    // 没抄进任务目录、流水线也没消费，只有第 1 张起作用。这里按生成类任务
+    // 同款（files.refList）抄进任务目录，流水线 prepareRefs 统一上传。
+    if (draft.kind === 'frame' && draft.kindData && Array.isArray(draft.kindData.refImages)) {
+      files.refList = [];
+      for (const img of draft.kindData.refImages.slice(0, 8)) {
+        if (!img || !img.path) continue;
+        try { files.refList.push(await copyIntoTask(id, img.path, 'ref_prod_extra_' + (files.refList.length + 1))); } catch { /* 单张失败继续抄其余张 */ }
+      }
+    }
+    const duration = v.duration || 0;
+    // 模式：长视频只接 1 分钟以上的视频。没传就按时长自动判（>=60 秒 = 长视频，
+    // 总长不限；否则短视频），和网页版同口径；旧草稿/异常路径把不足 60 秒的视频
+    // 标成长视频时，这里按视频逐个纠回短视频（渲染层只在长视频页提交）。
+    const mode = resolveMode(draft.mode, duration);
+    const segLen = [5, 10, 15, 20, 25, 30].includes(draft.segLen) ? draft.segLen : 15;
+    // 模型：新任务默认 Wan 3.0（1:1 复刻首选）；老任务沿用 MiniMax-H3
+    const modelKey = models.getModel(draft.modelKey).key;
+    const model = models.getModel(modelKey);
+    // 种类：short/long（向导）或 frame/r11（新界面）；kindData 存各页自己的字段
+    // （1:1 线路与 7 项替换、框架的模板/商品信息等）。框架复刻：超过 30 秒按
+    // 比例压缩到 30 秒（网页版 frameEffDur 同口径）；分段按压缩后的时长切，
+    // 参考帧仍按原片时间轴比例映射（pipeline 的 segOrigStarts）。
+    const kind = draft.kind || (mode === 'long' ? 'long' : 'short');
+    const kindData = { ...(draft.kindData || {}) };
+    const frameCount = frameTotal;
+    if (kind === 'frame') {
+      kindData.copyIndex = copyIdx + 1; kindData.copyTotal = frameCount;
+      kindData.decomposeNote = frameDecompNote;
+      kindData.decomposeExecuted = frameDecompExecuted;
+      kindData.decomposeFeeEst = frameDecompExecuted && frameDecompFee ? frameDecompFee.perCopy : 0;
+      kindData.decomposeFeeBreakdown = frameDecompExecuted ? frameDecompFee
+        : tplDecompose.decomposeFeeBreakdown({ executed: false, copies: frameTotal });
+      const basePrompt = frameDecomp || kindData.prompt || '';
+      kindData.prompt = basePrompt + (frameCount>1 ? '\n（这是第 '+(copyIdx+1)+'/'+frameCount+' 条：同一框架重新生成，人物动作、镜头细节与其它条互不相同，不要复制其它条画面。）' : '');
+    }
+    const effDuration = kind === 'frame' ? Math.min(30, Math.max(1, Math.round(duration))) : null;
+    // v7.4 缺口 3：1:1 按镜头切（planTaskSegments，与 pipeline.run 同口径），
+    // 其余 kind 运行时不重切，保持均匀切。
+    let segments, sceneSplit = false;
+    if (models.isExternalModel(modelKey)) {
+      const plan = models.planExternalSegments(modelKey, effDuration || duration);
+      segments = plan ? plan.segmentSeconds : null;
+    } else if (kind === 'r11') {
+      const plan = await planTaskSegments(files.video, duration, modelKey, mode, segLen);
+      segments = plan.segments;
+      sceneSplit = !!plan.sceneSplit;
+    } else {
+      segments = mode === 'long' ? planLongSegments(duration, segLen, modelKey) : planSegments(effDuration || duration, modelKey);
+    }
+    const segLines = (draft.segLines && draft.segLines.length === (segments || []).length)
+      ? draft.segLines.slice()
+      : (mode === 'long' ? splitScriptLong(draft.script || '', segments, duration) : splitScript(draft.script || '', segments));
+    const task = {
+      id,
+      createRequestId: draft.clientRequestId || '',
+      // A-18：框架复刻数量 N 写进任务名（登记 1 条任务，N 只写进任务名与提示词）
+      name: (draft.name || String(v.name || path.basename(String(v.path))).replace(/\.[^.]+$/, '')) + (kind === 'frame' && frameCount > 1 ? ' 第' + (copyIdx+1) + '/' + frameCount + '条' : ''),
+      sourceName: v.name || path.basename(String(v.path)),
+      sourceDuration: duration,
+      mode,
+      kind,
+      kindData,
+      // v7.7：生成方式（1:1 页开关；serial 逐段默认 / parallel 一起生成），
+      // 写进任务记录，任务卡能看出用了哪种方式，流水线据此走并行或逐段
+      genMode: draft.genMode === 'parallel' ? 'parallel' : 'serial',
+      effDuration,
+      segLen,
+      segments,
+      segLines,
+      posA: draft.posA || '左侧',
+      outfitA: draft.outfitA || '',
+      model: model.name,
+      modelKey,
+      maxCost: draft.maxCost !== undefined && draft.maxCost !== null && draft.maxCost !== '' ? Number(draft.maxCost) : null,
+      voice: draft.voiceMode || '用声音样本克隆原声',
+      voiceSample: draft.voice ? draft.voice.name : '',
+      script: draft.script || '',
+      ratio: draft.ratio || '9:16',
+      quality: draft.quality || '768p',
+      changes: draft.changes || {},
+      keepTexts: draft.keepTexts || [],
+      productLock: draft.productLock || null,
+      subtitleMode: draft.subtitleMode || null,
+      refs: {},
+      refNames: {
+        role: draft.refs && draft.refs.role ? draft.refs.role.name + ((draft.refs.roleList || []).length > 1 ? ' 等 ' + draft.refs.roleList.length + ' 张' : '') : '',
+        scene: draft.refs && draft.refs.scene ? draft.refs.scene.name + ((draft.refs.sceneList||[]).length>1?' 等 '+draft.refs.sceneList.length+' 张':'') : '',
+        prod: draft.refs && draft.refs.prod ? draft.refs.prod.name + ((draft.refs.prodList || []).length > 1 ? ' 等 ' + draft.refs.prodList.length + ' 张' : '') : '',
+      },
+      confirmed: !!draft.confirmed,
+      overrides: {},
+      // 费用预估：渲染层已按各页口径算好的预计费用（1:1 是 Wan 3.0 预估接口
+      // 返回的总价）优先用它；没传就按 MiniMax 固定单价算（按实际提交段总长
+      // segSum(segments)，不是原片时长：16.4 秒原片实际提交 17 秒，MiniMax
+      // 是 15+5=20 秒；非 MiniMax 为 null，开始生成时先调 /estimate 预估，
+      // 见 pipeline.run）
+      estCost: draft.estCost !== undefined && draft.estCost !== null ? Number(draft.estCost)
+        : (models.isExternalModel(modelKey) && segments ? models.planExternalSegments(modelKey, effDuration || duration).cost
+        : (segments ? exactCost(segSum(segments), draft.quality || '768p', modelKey) : null)),
+      spent: null,
+      status: 'waiting',
+      progress: 0,
+      failReason: '',
+      segmentFiles: {},
+      needsRedo: [],
+      outputPath: '',
+      finalDuration: null,
+      createdAt: new Date().toLocaleString('zh-CN'),
+    };
+    if (sceneSplit) { task.sceneSplit = true; task.segmentsFromScenes = true; }
+    task.files = files;
+    createdRaw.push(task);
+    created.push(publicTask(task));
+   }
+  }
+  for (let i = createdRaw.length - 1; i >= 0; i--) store.tasks.unshift(createdRaw[i]);
+  store.saveTasks();
+  // 新建任务要立刻推给界面，否则任务列表里看不见（onTaskChanged 会把它合并进本地列表并重画）
+  created.forEach(function (t) { send('task:changed', t); });
+  return { ok: true, tasks: created };
+});
+
+ipcMain.handle('update-task', async (_e, id, rawPatch) => {
+  const t = store.tasks.find((x) => x.id === id);
+  if (!t) return { ok: false, error: '任务不存在' };
+  if (t.status === 'running') return { ok: false, error: '生成中的任务不能编辑，请先取消' };
+  if (!isPlainObj(rawPatch)) return { ok: false, error: '修改参数格式不对' };
+  const patch = rawPatch;
+  // 上限防 tasks.json 被撑爆（每次保存全量同步写盘，主进程卡死）
+  try {
+    if (JSON.stringify(patch).length > 4 * 1024 * 1024) return { ok: false, error: '修改内容太大，已拒绝保存' };
+  } catch { return { ok: false, error: '修改参数格式不对' }; }
+  /* 改模型/费用先校验再落任务：未知 modelKey 不回落 Wan，
+     estCost/maxCost 负数/NaN 不落盘污染闸门。 */
+  if (patch.modelKey !== undefined) {
+    const mkErr = unknownModelError(patch.modelKey);
+    if (mkErr) return { ok: false, error: mkErr };
+    if (!patch.modelKey) return { ok: false, error: '模型不能为空，已拦下未保存' };
+  }
+  const patchCostErr = costFieldsError(patch);
+  if (patchCostErr) return { ok: false, error: patchCostErr };
+  const allowed = ['name', 'script', 'ratio', 'quality', 'posA', 'outfitA', 'voice', 'changes', 'keepTexts', 'confirmed', 'overrides', 'productLock', 'subtitleMode', 'segLines', 'mode', 'segLen', 'modelKey', 'maxCost', 'kind', 'kindData', 'estCost', 'effDuration', 'revResult', 'enhItems'];
+  for (const k of allowed) if (patch[k] !== undefined) t[k] = patch[k];
+  // 改生成参数后输出目录里的旧成片作废：认领时按此时间戳拦截旧片顶替新片
+  if (['script', 'ratio', 'quality', 'changes', 'overrides', 'subtitleMode', 'segLines', 'mode', 'segLen', 'modelKey', 'kindData', 'effDuration'].some((k) => patch[k] !== undefined)) {
+    t.paramsChangedAt = Date.now();
+  }
+  if (patch.modelKey !== undefined) {
+    // 模型换了：显示名跟着换；段长上限可能变（MiniMax 5/10/15，Seedance 2.5/Wan 可到 30 秒）
+    t.modelKey = models.getModel(patch.modelKey).key;
+    t.model = models.getModel(t.modelKey).name;
+  }
+  // 改模式、段长或模型会重算分段：旧段的已生成文件/质检对不上新段，必须清空，
+  // 否则断点续跑会把旧段当成新段复用（和网页版“改计划会重置段状态”同口径，
+  // 只是这里是执行层清空，不是丢台词——台词会按新分段从口播文案重切）。
+  if (patch.mode !== undefined || patch.segLen !== undefined || patch.modelKey !== undefined) {
+    const m = t.mode === 'long' ? 'long' : 'short';
+    const len = [5, 10, 15, 20, 25, 30].includes(t.segLen) ? t.segLen : 15;
+    const mk = models.getModel(t.modelKey).key;
+    // 框架复刻按压缩后的时长切分段
+    const dur = t.effDuration || t.sourceDuration;
+    // v7.4 缺口 3：1:1 改模型/段长后重算分段也要按镜头切（与建任务/运行时同口径）
+    if (models.isExternalModel(mk)) {
+      const plan = models.planExternalSegments(mk, dur);
+      t.segments = plan ? plan.segmentSeconds : null;
+      t.sceneSplit = false;
+    } else if (t.kind === 'r11' && t.files && t.files.video) {
+      const plan = await planTaskSegments(t.files.video, t.sourceDuration, mk, m, len);
+      t.segments = plan.segments;
+      t.sceneSplit = !!plan.sceneSplit;
+    } else {
+      t.segments = m === 'long' ? planLongSegments(t.sourceDuration, len, mk) : planSegments(dur, mk);
+    }
+    t.segLines = m === 'long' ? splitScriptLong(t.script || '', t.segments, t.sourceDuration) : splitScript(t.script || '', t.segments);
+    /* 计划变了：旧段文件与旧平台任务号（zzai/沧元/漫小白）一并作废，
+       否则恢复轮询会拿旧模型/旧段长的任务号冒充新段。 */
+    t.segmentFiles = {}; t.segmentTaskIds = {}; t.segmentTaskMeta = {}; t.segmentRequestIds = {};
+    t.segmentSpent = {}; t.segmentReceipts = {}; t.segmentRefChecks = {}; t.segmentRefDropped = {};
+    t.externalTaskIds = []; t.externalRequestIds = []; t.externalReceipts = {}; t.externalRefChecks = {}; t.externalRefDropped = {};
+    t.zzaiTaskId = ''; t.zzaiTaskMeta = null; delete t.zzaiReceipt; delete t.zzaiRefCheck; delete t.zzaiRefDropped;
+    jobState.clearLedger(t); // 计划变更：幂等台账与旧任务号一并作废
+    t.needsRedo = []; t.outputPath = ''; t.finalDuration = null;
+    if (t.status === 'failed' || t.status === 'redo') { t.status = 'waiting'; t.progress = 0; t.failReason = ''; }
+  } else if (patch.script !== undefined && t.segLines && patch.segLines === undefined) {
+    // 只改口播文案、没带逐段台词：按新文案重切每段台词；带了 segLines 就以逐段改好的为准
+    t.segLines = t.mode === 'long' ? splitScriptLong(t.script || '', t.segments, t.sourceDuration) : splitScript(t.script || '', t.segments);
+  }
+  // 渲染层传了 estCost 就以它为准（1:1 按线路单价算，非 MiniMax 也可能有值）；
+  // 没传才按 MiniMax 固定单价重算（按实际提交段总长 segSum(t.segments)，
+  // 不是原片时长）
+  if ((patch.quality || patch.mode !== undefined || patch.segLen !== undefined || patch.modelKey !== undefined) && patch.estCost === undefined) {
+    const mk = models.getModel(t.modelKey).key;
+    t.estCost = models.isExternalModel(mk)
+      ? models.planExternalSegments(mk, t.effDuration || t.sourceDuration).cost
+      : (t.segments ? exactCost(segSum(t.segments), t.quality, mk) : null);
+  }
+  store.saveTasks();
+  return { ok: true, task: publicTask(t) };
+});
+
+ipcMain.handle('delete-tasks', (_e, rawIds) => {
+  if (!Array.isArray(rawIds)) return { ok: false, error: '删除参数格式不对' };
+  // 只删任务列表里真有的 id，目录删除走 safeTaskDir 防路径穿越；
+  // 成片在输出文件夹里，不随任务删除（用户要留成片删记录是常事）。
+  const known = new Set(store.tasks.map((t) => t.id));
+  const ids = [...new Set(rawIds.filter((id) => typeof id === 'string' && known.has(id)))].slice(0, 1000);
+  /* 正在生成的任务要先取消，否则跑完还会把卡片推回界面 */
+  for (const id of ids) { const p = runningCangyuan.get(id); if (p) { try { p.cancel(); } catch { /* 忽略 */ } } }
+  for (let i = taskQueue.length - 1; i >= 0; i--) if (ids.includes(taskQueue[i])) taskQueue.splice(i, 1);
+  store.tasks = store.tasks.filter((t) => !ids.includes(t.id));
+  for (const id of ids) removeTaskDir(id);
+  store.saveTasks();
+  return { ok: true, removed: ids.length };
+});
+
+ipcMain.handle('duplicate-task', async (_e, id) => {
+  const t = store.tasks.find((x) => x.id === id);
+  if (!t) return { ok: false, error: '任务不存在' };
+  const copy = JSON.parse(JSON.stringify(t));
+  copy.id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  copy.name = t.name + '（副本）';
+  copy.status = 'waiting'; copy.progress = 0; copy.failReason = ''; copy.needsRedo = []; copy.outputPath = ''; copy.segmentFiles = {}; copy.segmentTaskIds = {}; copy.segmentTaskMeta = {}; copy.segmentRequestIds = {}; copy.segmentSpent = {}; copy.segmentReceipts = {}; copy.segmentRefChecks = {}; copy.segmentRefDropped = {}; copy.cangyuanTaskIds = []; copy.externalTaskIds = []; copy.externalRequestIds = []; copy.externalReceipts = {}; copy.externalRefChecks = {}; copy.externalRefDropped = {}; copy.zzaiTaskId = ''; copy.zzaiTaskMeta = null; delete copy.zzaiReceipt; delete copy.zzaiRefCheck; delete copy.zzaiRefDropped; copy.spent = null; jobState.clearLedger(copy); copy.createRequestId = ''; // 副本新台账，不带原任务幂等键/远程号
+  copy.stage = ''; copy.stageNote = '副本：文件已独立复制，点开始生成（不会自动续跑付费）';
+  /* 独立文件：原任务的 files 全部抄进副本自己的任务目录。以前副本与原任务
+     共用同一批路径，删原任务（rmSync 任务目录）副本就成空壳；画质提升/
+     反推任务的 files.video 还是用户
