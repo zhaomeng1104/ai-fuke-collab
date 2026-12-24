@@ -1,0 +1,637 @@
+    const buf = Buffer.alloc(24);
+    if (fs.readSync(fd, buf, 0, 24, 0) < 24) return null;
+    if (buf.toString('ascii', 1, 4) !== 'PNG') return null;
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  } finally { fs.closeSync(fd); }
+}
+const QUADRANT_NAMES = ['左上', '右上', '左下', '右下'];
+function evaluateQuadrants(srcMeans, outMeans) {
+  const bad = [];
+  for (let i = 0; i < 4; i++) {
+    const s = srcMeans[i], o = outMeans[i];
+    if (!isFinite(s) || !isFinite(o)) { bad.push({ quadrant: QUADRANT_NAMES[i], src: s, out: o, reason: '亮度读不到' }); continue; }
+    // 源本身近黑（夜景/黑场）不判；源不黑而输出近黑或骤降到源的 35% 以下判黑块
+    if (s >= 40 && (o <= 20 || (o < s * 0.35 && s - o > 30))) {
+      bad.push({ quadrant: QUADRANT_NAMES[i], src: Math.round(s), out: Math.round(o), reason: '黑块' });
+    }
+  }
+  return bad;
+}
+async function quadrantMeans(file) {
+  const means = [];
+  const pos = [[0, 0], [1, 0], [0, 1], [1, 1]];
+  for (const [qx, qy] of pos) {
+    const vf = 'crop=iw/2:ih/2:iw/2*' + qx + ':ih/2*' + qy + ',scale=1:1,format=gray';
+    const raw = await runFfmpegStream(['-v', 'error', '-i', file, '-vf', vf, '-frames:v', '1', '-f', 'rawvideo', '-'],
+      { stage: 'AI超分黑块自检', maxBytes: 1024 * 1024 });
+    means.push(raw.length ? raw[0] : NaN);
+  }
+  return means;
+}
+async function upscaleBlackBlockGate(framesDir, outDir, srcW, srcH, scale) {
+  const srcFiles = fs.readdirSync(framesDir).filter((f) => f.endsWith('.png')).sort();
+  const outFiles = fs.readdirSync(outDir).filter((f) => f.endsWith('.png')).sort();
+  if (!srcFiles.length || outFiles.length < srcFiles.length) {
+    throw new Error('AI超分自检失败：输出帧数 ' + outFiles.length + '/' + srcFiles.length + '，已拦截不交付，请重试或改选「快速放大」。');
+  }
+  const idx = [...new Set([0, Math.floor(srcFiles.length / 2), srcFiles.length - 1])];
+  for (const i of idx) {
+    const outFile = path.join(outDir, outFiles[i]);
+    const size = pngSize(outFile);
+    const wantW = srcW * scale, wantH = srcH * scale;
+    if (!size || Math.abs(size.width - wantW) > 2 || Math.abs(size.height - wantH) > 2) {
+      throw new Error('AI超分自检失败：第 ' + (i + 1) + ' 帧尺寸 '
+        + (size ? size.width + 'x' + size.height : '读不到') + '，应为 ' + wantW + 'x' + wantH
+        + '（源 ' + srcW + 'x' + srcH + ' x' + scale + '），已拦截不交付，请重试或改选「快速放大」。');
+    }
+    const bad = evaluateQuadrants(
+      await quadrantMeans(path.join(framesDir, srcFiles[i])),
+      await quadrantMeans(outFile));
+    if (bad.length) {
+      const d = bad.map((b) => b.quadrant + '象限源亮度' + b.src + '→输出' + b.out).join('、');
+      throw new Error('AI超分自检拦截：第 ' + (i + 1) + ' 帧检出黑块（' + d
+        + '），多为显存不足时超分静默损坏。已停止交付损坏成片；请关闭占用显存的程序后重试，仍失败请改选「快速放大」。');
+    }
+  }
+}
+
+async function enhanceVideoAI(inPath, outPath, targetRes, fps, opts) {
+  opts = opts || {};
+  assertDistinct(inPath, outPath, 'AI超分');
+  const exe = opts.exePath || findRealEsrgan();
+  if (!exe) throw new Error('本地AI超分组件缺失（realesrgan-ncnn-vulkan 未随客户端打包），请改选「快速放大」或重新下载客户端');
+  const info = await probeVideo(inPath);
+  if (!info.height) throw probeFailure(info, 'AI超分');
+  const wantH = targetRes === '1080P' ? 1080 : 720;
+  const h = Math.max(wantH, info.height); // 源片更高绝不缩小
+  const srcFps = info.fps > 0 ? info.fps : 30;
+  const outFps = Math.min(120, Math.max(Number(fps) || 30, Math.round(srcFps) || 0));
+  const ratio = h / info.height;
+  const scale = ratio <= 2 ? 2 : (ratio <= 3 ? 3 : 4);
+  const os = require('os');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'aifuke-esrgan-'));
+  const framesDir = path.join(work, 'frames');
+  const outDir = path.join(work, 'out');
+  fs.mkdirSync(framesDir); fs.mkdirSync(outDir);
+  const report = (p, note) => { if (opts.onProgress) try { opts.onProgress(p, note); } catch {} };
+  try {
+    report(3, '抽帧中…');
+    await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vf', 'fps=' + srcFps, framePattern(framesDir)], { stage: 'AI超分抽帧' });
+    const total = fs.readdirSync(framesDir).filter((f) => f.endsWith('.png')).length;
+    if (!total) throw new Error('抽帧失败：没有抽到画面帧');
+    const srCfg = resolveUpscaleConfig(opts.upscaleConfig);
+    report(8, 'AI超分中 0/' + total + ' 帧（0%，生成式增强非无损还原，耗时较长）…');
+    await new Promise((resolve, reject) => {
+      const child = spawn(exe, upscaleArgs(srCfg, framesDir, outDir, scale),
+        { cwd: path.dirname(exe), windowsHide: true });
+      let err = '';
+      const deadline = Date.now() + (opts.timeoutMs > 0 ? opts.timeoutMs : 2 * 60 * 60 * 1000);
+      const timer = setInterval(() => {
+        if (Date.now() > deadline) { try { child.kill('SIGKILL'); } catch {} clearInterval(timer); reject(new Error('AI超分超时（超过 ' + Math.round((opts.timeoutMs > 0 ? opts.timeoutMs : 2 * 60 * 60 * 1000) / 60000) + ' 分钟已强制结束），请改选「快速放大」或缩短视频')); return; }
+        if (opts.isCancelled && opts.isCancelled()) { try { child.kill(); } catch {} clearInterval(timer); reject(new Error('已取消')); return; }
+        let done = 0;
+        try { done = fs.readdirSync(outDir).filter((f) => f.endsWith('.png')).length; } catch {}
+        report(8 + Math.round(80 * Math.min(1, done / total)), 'AI超分中 ' + done + '/' + total + ' 帧（' + Math.round(100 * Math.min(1, done / total)) + '%，生成式增强非无损还原，耗时较长）…');
+      }, 2000);
+      child.stderr.on('data', (d) => { err = (err + d.toString()).slice(-2000); });
+      child.stdout.on('data', (d) => { err = (err + d.toString()).slice(-2000); });
+      child.on('error', (e) => { clearInterval(timer); reject(new Error('AI超分组件启动失败（阶段：启动 Real-ESRGAN；错误码 ' + (e.code || '未知') + '）：' + e.message + '。组件可能缺失或被杀毒软件拦截，请加入白名单或改选「快速放大」。')); });
+      child.on('close', (code) => {
+        clearInterval(timer);
+        let done = 0;
+        try { done = fs.readdirSync(outDir).filter((f) => f.endsWith('.png')).length; } catch {}
+        if (code !== 0 || done < total) {
+          reject(new Error('AI超分失败（阶段：Real-ESRGAN/Vulkan 超分；完成 ' + done + '/' + total + ' 帧；退出码 ' + code + '）。请更新显卡驱动并确认 Vulkan 可用，或改选「快速放大」。' + (err ? ' 详情：' + err.slice(-300) : ' 组件没有返回详情。')));
+        } else resolve();
+      });
+    });
+    report(90, 'AI超分自检中（尺寸与黑块检测）…');
+    await upscaleBlackBlockGate(framesDir, outDir, info.width, info.height, scale);
+    report(92, '编码合成中（回贴原声）…');
+    const args = ['-v', 'error', '-y', '-framerate', String(srcFps), '-i', framePattern(outDir), '-i', inPath,
+      '-map', '0:v:0'];
+    if (info.hasAudio) args.push('-map', '1:a:0');
+    args.push('-vf', 'scale=-2:' + h + ':flags=lanczos', '-r', String(outFps),
+      '-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+    // 不用 -shortest：音轨比画面短时会把整片截到音轨长度（实测3s→1s）。
+    // 以画面时长封顶，音轨不足处由编码器自然结束、不截画面。
+    if (info.duration > 0) args.push('-t', info.duration.toFixed(3));
+    if (info.hasAudio) args.push('-c:a', 'aac', '-b:a', '192k'); else args.push('-an');
+    args.push('-movflags', '+faststart', outPath);
+    await runFfmpeg(args, { stage: 'AI超分编码合成' });
+    report(100, 'AI超分完成');
+    return outPath;
+  } finally {
+    try { fs.rmSync(work, { recursive: true, force: true }); } catch {}
+  }
+}
+
+/** 把原片音轨回贴到成片（音色/音乐保持时真处理，不靠提示词）。时长不一致时以成片为准裁/补静音。 */
+async function muxOriginalAudio(videoPath, origPath, outPath) {
+  assertDistinct(videoPath, outPath, '回贴原声');
+  assertDistinct(origPath, outPath, '回贴原声');
+  const info = await probeVideo(videoPath);
+  const orig = await probeVideo(origPath);
+  if (!orig.hasAudio) return null;
+  // 画面永远 copy 不重编码；时长对齐时音轨也 copy（真无损），
+  // 不对齐才 apad/atrim + aac 192k 重编音轨。
+  if (Math.abs((orig.duration || 0) - (info.duration || 0)) <= 0.25) {
+    try {
+      await runFfmpeg(['-v','error','-y','-i',videoPath,'-i',origPath,
+        '-map','0:v:0','-map','1:a:0','-c','copy',
+        '-t', Number(info.duration || 0).toFixed(3),'-movflags','+faststart',outPath]);
+      return outPath;
+    } catch { /* 原声音轨编码与 mp4 容器不兼容（如 opus）时落到下面重编音轨，画面仍 copy */ }
+  }
+  await runFfmpeg(['-v','error','-y','-i',videoPath,'-i',origPath,
+    '-map','0:v:0','-map','1:a:0','-c:v','copy',
+    '-af','apad,atrim=0:' + Number(info.duration||0).toFixed(3),
+    '-c:a','aac','-b:a','192k','-ar','48000','-movflags','+faststart',outPath]);
+  return outPath;
+}
+
+/* v7.15.22 M6 后处理状态拆分：rawSaved=原片直存合法完成；
+   postProcessed=手动后处理真改动完成；skipped=明示跳过。
+   跳过时绝不把复制原文件标成 postProcessed。 */
+function postProcessState(o) {
+  const x = o || {};
+  const postProcessed = !!x.postProcessed;
+  const skipped = !postProcessed && x.skipped !== false;
+  return {
+    rawSaved: x.rawSaved !== false, postProcessed, skipped,
+    state: postProcessed ? 'postProcessed' : (skipped ? 'skipped' : 'rawSaved'),
+    reason: x.reason || (postProcessed ? 'manual-post-processed' : 'not-triggered'),
+    note: x.note || (postProcessed
+      ? '手动后处理已完成并另存，平台原片直存件保留'
+      : '平台原片已无损直存（rawSaved 合法完成）；本机后处理已跳过（skipped），未复制原文件冒充后处理完成'),
+  };
+}
+function applyPostProcessState(task, o) {
+  const st = postProcessState(o);
+  if (task && typeof task === 'object') {
+    task.rawSaved = st.rawSaved; task.postProcessed = st.postProcessed;
+    task.postProcessSkipped = st.skipped; task.postProcessState = st.state;
+    task.postProcessReason = st.reason;
+  }
+  return st;
+}
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+/* v7.15.22 反推后端校验：≤150MB / ≤180秒 / ≤60镜，超限提示切段 */
+const REVERSE_MAX_BYTES = 150 * 1024 * 1024;
+const REVERSE_MAX_SECONDS = 180;
+const REVERSE_MAX_SHOTS = 60;
+function validateReverseInput(o) {
+  const x = o || {}; const errors = [];
+  const sizeBytes = Number(x.sizeBytes);
+  const durationSec = Number(x.durationSec);
+  const shotCount = Number(x.shotCount);
+  if (isFinite(sizeBytes) && sizeBytes > REVERSE_MAX_BYTES) errors.push('反推视频 ' + (sizeBytes / 1024 / 1024).toFixed(1) + 'MB 超过 150MB 上限，已拦下未反推、未扣费。请先切段（每段 ≤180 秒、≤150MB）再逐段反推');
+  if (isFinite(durationSec) && durationSec > REVERSE_MAX_SECONDS) errors.push('反推视频 ' + durationSec.toFixed(1) + ' 秒超过 180 秒上限，已拦下未反推、未扣费。请先按 180 秒以内切段再逐段反推');
+  if (isFinite(shotCount) && shotCount > REVERSE_MAX_SHOTS) errors.push('反推切镜 ' + shotCount + ' 镜超过 60 镜上限，已拦下未反推、未扣费。请先切段再逐段反推');
+  return { ok: errors.length === 0, errors,
+    limits: { maxBytes: REVERSE_MAX_BYTES, maxSeconds: REVERSE_MAX_SECONDS, maxShots: REVERSE_MAX_SHOTS },
+    sizeBytes: isFinite(sizeBytes) ? sizeBytes : null,
+    durationSec: isFinite(durationSec) ? durationSec : null,
+    shotCount: isFinite(shotCount) ? shotCount : null };
+}
+function assertReverseInput(o) {
+  const r = validateReverseInput(o);
+  if (!r.ok) { const e = new Error(r.errors.join('；')); e.code = 'REVERSE_LIMIT'; e.reverseValidation = r; throw e; }
+  return r;
+}
+
+/**
+ * 视频反推：本机实测，不编造。
+ * 返回真实读到的时长/分辨率/有无音频 + 按时间均匀抽的帧（每 5 秒 1 帧，
+ * 最多 12 帧）。提示词/结构/分镜/台词四块内容由主进程根据这些实测值
+ * 拼出来（台词只在 ASR 真转写成功时填，否则留空并说明原因）。
+ */
+
+/* 反推整视频分析代理：降到360宽/12fps省token（探针同口径），带音频轨。 */
+async function makeAnalysisProxy(videoPath, outPath) {
+  assertDistinct(videoPath, outPath, '反推代理');
+  await runFfmpeg(['-v','error','-y','-i',videoPath,'-vf','scale=360:-2,fps=12',
+    '-c:v','libx264','-crf','28','-preset','veryfast','-pix_fmt','yuv420p',
+    '-c:a','aac','-b:a','64k','-movflags','+faststart',outPath]);
+  return outPath;
+}
+
+async function reverseAnalyze(videoPath, outDir) {
+  let sizeBytes = null;
+  try { sizeBytes = fs.statSync(videoPath).size; } catch { /* probe 报源缺失 */ }
+  if (sizeBytes !== null) assertReverseInput({ sizeBytes });
+  const info = await probeVideo(videoPath);
+  const dur = info.duration || 0;
+  if (!dur || !info.width || !info.height) {
+    throw new Error('读不到视频时长/分辨率（文件可能损坏、不是视频或只有音频），无法反推：' + path.basename(videoPath));
+  }
+  assertReverseInput({ sizeBytes, durationSec: dur });
+  fs.mkdirSync(outDir, { recursive: true });
+  let cuts = [];
+  try { cuts = await detectScenes(videoPath); } catch { cuts = []; }
+  const bounds = [0, ...cuts.filter((c)=>c>0.25&&c<dur-0.25), dur]; /* v7.15.33 快切尾镜保留 */
+  let shots = [];
+  for (let i=0;i<bounds.length-1;i++) shots.push({index:i+1,start:+bounds[i].toFixed(1),end:+bounds[i+1].toFixed(1),duration:+(bounds[i+1]-bounds[i]).toFixed(1)});
+  const originalShotCount = shots.length;
+  if (shots.length>60) { // 本地反推：最多60镜不丢切点，超60才合并最短相邻镜
+    while(shots.length>60){let mi=0;for(let i=1;i<shots.length;i++)if(shots[i].duration<shots[mi].duration)mi=i;
+      const j=mi===0?1:mi-1,a=Math.min(mi,j),b=Math.max(mi,j);
+      shots.splice(a,2,{index:a+1,start:shots[a].start,end:shots[b].end,duration:+(shots[b].end-shots[a].start).toFixed(1)});
+      shots.forEach((s,i)=>s.index=i+1);}
+  }
+  if (!shots.length) shots=[{index:1,start:0,end:+dur.toFixed(1),duration:+dur.toFixed(1)}];
+  const frames=[];
+  for (const sh of shots){
+    const at=Math.min((sh.start+sh.end)/2, Math.max(0,dur-0.1));
+    const out=path.join(outDir,'rev'+sh.index+'.jpg');
+    await extractFrame(videoPath,out,at);
+    frames.push({at:+at.toFixed(1),path:out,shot:sh.index});
+    sh.frame=out;
+  }
+  return { info, frames, cuts, shots, originalShotCount, shotCount: shots.length };
+}
+
+/**
+ * 场景检测（N-01 按镜头切分）：本地 ffmpeg select 滤镜找真实镜头切点。
+ * 阈值实测（2026-12-09，ref-20s.mp4 KN95 前 20 秒，目视逐帧核对）：
+ *  - 0.3：误切——10.03s（同一口播镜头内的人头移动）、15.63s（同一特写
+ *    镜头内的手部动作）都不是真切点；
+ *  - 0.4：3 个切点 11.43s（口播→手部特写）、17.73s（特写→贴砖场景）、
+ *    19.13s（贴砖→口罩特写）全部是真镜头切换；
+ *  - 0.5：与 0.4 相同（3 个切点），没有漏切。
+ * 结论：默认 0.4。0.3 太敏感、0.5 与 0.4 相同，0.4 是最稳的默认档。
+ * 返回切点秒数数组（升序，已去重、去掉 <0.3s 的首帧误报和彼此 <0.5s 的
+ * 重复报点）。检不出切点返回 []（调用方回落到按时间均匀切）。
+ */
+async function detectScenes(videoPath, threshold) {
+  const th = threshold !== undefined && threshold !== null ? Number(threshold) : 0.4;
+  if (!isFinite(th) || th <= 0 || th >= 1) throw new Error('场景检测阈值不合法（应在 0–1 之间）：' + threshold);
+  const { stderr } = await runFfmpeg(['-v', 'info', '-nostats', '-i', videoPath,
+    '-vf', "select='gt(scene," + th + ")',showinfo", '-f', 'null', '-'],
+    { allowFail: true });
+  const cuts = [];
+  const re = /pts_time:([0-9.]+)/g;
+  let m;
+  while ((m = re.exec(stderr || '')) !== null) {
+    const t = parseFloat(m[1]);
+    if (!isFinite(t) || t < 0.3) continue;
+    if (cuts.length && t - cuts[cuts.length - 1] < 0.25) continue;
+    cuts.push(t);
+  }
+  return cuts;
+}
+
+/**
+ * 精确裁一段（N-01 每段整段编辑的片段来源）：-ss 在 -i 之后精确定位，
+ * 重编码（libx264 crf 14 + aac），保证片段时长与段长精确一致。
+ * -c copy 不能用：-ss 找关键帧会让片段开头提前、时长变长；Seedance edit
+ * 模式 duration=-1 时输出长度 = 片段长度，片段长了成片就长了。
+ * 返回 outPath。
+ */
+async function cutClip(videoPath, outPath, startSec, durationSec) {
+  assertDistinct(videoPath, outPath, '切段');
+  const start = Number(startSec), dur = Number(durationSec);
+  if (!isFinite(start) || start < 0 || !isFinite(dur) || dur <= 0) {
+    throw new Error('切段参数不合法（开始 ' + startSec + ' 秒、时长 ' + durationSec + ' 秒）');
+  }
+  const info = await probeVideo(videoPath);
+  const args = ['-v', 'error', '-y', '-ss', start.toFixed(3), '-i', videoPath,
+    '-t', dur.toFixed(3), '-map', '0:v:0'];
+  if (info.hasAudio) args.push('-map', '0:a:0');
+  args.push('-c:v', 'libx264', '-crf', '14', '-preset', 'fast', '-pix_fmt', 'yuv420p');
+  if (info.hasAudio) args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000'); else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  return outPath;
+}
+
+/**
+ * 按切点把整条视频切成片段（N-01）：cuts 是 detectScenes 返回的切点秒数，
+ * 片段覆盖 [0, duration] 全程。返回 [{start, end, duration, path}]，
+ * 文件名为 scene01.mp4、scene02.mp4…。切点本身就是原片镜头切换处，
+ * 所以按它切出来的片段装配时接缝就是一次正常切镜。
+ */
+async function splitByScenes(videoPath, outDir, cuts) {
+  const info = await probeVideo(videoPath);
+  const duration = info.duration || 0;
+  if (!duration) throw new Error('读不到视频时长，无法按镜头切分：' + path.basename(videoPath));
+  fs.mkdirSync(outDir, { recursive: true });
+  const bounds = [0];
+  (cuts || []).slice().sort((a, b) => a - b).forEach((c) => {
+    if (c > 0.3 && c < duration - 0.3) bounds.push(c);
+  });
+  bounds.push(duration);
+  const clips = [];
+  let segStart = bounds[0];
+  for (let i = 1; i < bounds.length; i++) {
+    const end = bounds[i];
+    // 过短段并入下一段而不是跳过：跳过会在成片里挖掉一截（覆盖不连续）
+    if (end - segStart < 0.2 && i < bounds.length - 1) continue;
+    const outPath = path.join(outDir, 'scene' + String(clips.length + 1).padStart(2, '0') + '.mp4');
+    await cutClip(videoPath, outPath, segStart, end - segStart);
+    clips.push({ start: +segStart.toFixed(3), end: +end.toFixed(3), duration: +(end - segStart).toFixed(3), path: outPath });
+    segStart = end;
+  }
+  return clips;
+}
+
+/**
+ * 预处理原片（第 1 步“去水印 / 去字幕”，点“应用到当前原片”时真实执行）：
+ *  - 去水印：不处理（不动）/ 智能擦除（delogo 右上角默认框）/ 边缘裁切（裁掉四边各 4%）/ 模糊遮盖（右上角模糊）
+ *  - 去字幕：不处理（不动）/ 擦除字幕带 / 裁切底部字幕（两者都是裁掉底部 12%，字幕通常在底部）
+ * 只动画面区域，不转码压缩原片画质（libx264 crf 14），音轨直接复制。
+ * 返回 outPath。调用方要把处理后的文件当作新的原片。
+ */
+async function preprocessVideo(inPath, outPath, opts) {
+  const wm = (opts && (opts.wm || opts.watermark)) || '不处理';
+  const sub = (opts && (opts.sub || opts.subtitle)) || '不处理';
+  const wmActive = ['边缘裁切', '智能擦除', '模糊遮盖'].includes(wm);
+  const subActive = ['擦除字幕带', '裁切底部字幕'].includes(sub);
+  if (!wmActive && !subActive) { // 无处理真无损
+    if (!samePath(inPath, outPath)) fs.copyFileSync(inPath, outPath);
+    return outPath;
+  }
+  assertDistinct(inPath, outPath, '预处理');
+  const args = ['-v', 'error', '-y', '-i', inPath];
+  const filters = [];
+  // 画面裁切（去水印边缘裁切 + 去字幕裁底部可以合并成一次 crop）
+  let cropW = 1, cropH = 1;
+  if (wm === '边缘裁切') { cropW = 0.92; cropH = 0.92; }
+  if (sub === '擦除字幕带' || sub === '裁切底部字幕') { cropH = Math.min(cropH, 0.88); }
+  if (cropW !== 1 || cropH !== 1) {
+    // 裁后宽高取偶数：奇数尺寸会让 libx264 退到 yuv444/奇数画幅，播放器兼容差
+    filters.push('crop=trunc(iw*' + cropW + '/2)*2:trunc(ih*' + cropH + '/2)*2:(iw-ow)/2:0');
+  }
+  if (wm === '智能擦除') {
+    // delogo 的 x/y/w/h 只收整数，不支持 iw/ih 表达式：先读真实尺寸再算
+    const info = await probeVideo(inPath);
+    const vw = info.width || 1280, vh = info.height || 720;
+    // delogo 要求框严格在画面内、不能贴边：右/下各留 1px，y 从 1 开始
+    const dx = Math.round(vw * 0.8), dw = Math.max(8, Math.round(vw * 0.2) - 1), dh = Math.max(8, Math.round(vh * 0.1) - 1);
+    filters.push('delogo=x=' + dx + ':y=1:w=' + dw + ':h=' + dh);
+  }
+  if (wm === '模糊遮盖') {
+    // 右上角 20%×10% 区域模糊：需要 filter_complex，单独走
+    let chain = '[0:v]';
+    if (filters.length) chain += filters.join(',') + '[c];[c]';
+    chain += 'split[a][b];[a]crop=iw*0.2:ih*0.1:iw*0.8:0,boxblur=20:1:5:1[wm];[b][wm]overlay=W*0.8:0[v]';
+    const info = await probeVideo(inPath);
+    const blurArgs = [...args, '-filter_complex', chain, '-map', '[v]'];
+    if (info.hasAudio) blurArgs.push('-map', '0:a:0');
+    blurArgs.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+    if (info.hasAudio) blurArgs.push('-c:a', 'copy'); else blurArgs.push('-an');
+    blurArgs.push('-movflags', '+faststart', outPath);
+    await runFfmpeg(blurArgs);
+    return outPath;
+  }
+  if (filters.length) args.push('-vf', filters.join(','));
+  args.push('-map', '0:v:0');
+  const info2 = await probeVideo(inPath);
+  if (info2.hasAudio) args.push('-map', '0:a:0');
+  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+  if (info2.hasAudio) args.push('-c:a', 'copy'); else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  return outPath;
+}
+
+/**
+ * 素材混剪（第 1 步）：把 2 条以上素材按顺序拼成一条新素材。
+ *  - 统一比例：每条先缩放到目标尺寸（9:16 → 720×1280；16:9 → 1280×720；跟随第一条 → 第一条的尺寸）
+ *  - 转场：无转场（concat 直拼）/ 交叉溶解 0.12 秒（xfade fade + acrossfade）/ 闪白（xfade fadewhite + acrossfade）
+ * 音频：各条都有音频时一起拼（acrossfade 或 concat），否则只拼画面。
+ * 返回 { outPath, duration }。
+ */
+async function mixVideos(inputs, outPath, opts) {
+  const transition = (opts && opts.transition) || '交叉溶解 0.12 秒';
+  const ratio = (opts && opts.ratio) || '9:16';
+  if (!inputs || inputs.length < 2) throw new Error('混剪至少要选 2 条素材');
+  inputs.forEach((p) => assertDistinct(p, outPath, '混剪'));
+  // 目标尺寸
+  let tw = 720, th = 1280;
+  if (ratio === '16:9') { tw = 1280; th = 720; }
+  else if (ratio === '跟随第一条') {
+    const first = await probeVideo(inputs[0]);
+    if (first.width && first.height) { tw = first.width; th = first.height; }
+  }
+  tw = evenDim(tw); th = evenDim(th); // 跟随第一条时奇数尺寸也要取偶，否则编码退档
+  const infos = [];
+  for (const p of inputs) infos.push(await probeVideo(p));
+  // 一条无声不能把其他条的声音全丢掉：无声段补等长静音（与装配同口径）
+  const anyAudio = infos.some((x) => x.hasAudio);
+  const mixFps = Math.max(...infos.map((x) => x.fps || 0)) || 30; // 保原帧率，不降到30
+  const n = inputs.length;
+  const args = ['-v', 'error', '-y'];
+  inputs.forEach((p) => args.push('-i', p));
+  const silenceIdx = {};
+  if (anyAudio) {
+    infos.forEach((info, i) => {
+      if (!info.hasAudio) {
+        silenceIdx[i] = args.filter((a) => a === '-i').length;
+        args.push('-f', 'lavfi', '-t', String(Math.max(1, (info.duration || 0) + 1)),
+          '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
+      }
+    });
+  }
+  let fc = '';
+  // 每条先缩放到目标尺寸（保持比例，黑边填充不变形）
+  for (let i = 0; i < n; i++) {
+    fc += '[' + i + ':v]scale=' + tw + ':' + th + ':flags=lanczos:force_original_aspect_ratio=decrease,pad=' + tw + ':' + th + ':(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,fps=' + mixFps + '[v' + i + '];';
+    if (anyAudio) {
+      const src = infos[i].hasAudio ? i + ':a' : silenceIdx[i] + ':a';
+      fc += '[' + src + ']'
+        + (infos[i].hasAudio ? '' : 'atrim=end=' + Math.max(0.1, infos[i].duration || 0).toFixed(3) + ',asetpts=PTS-STARTPTS,')
+        + 'aresample=48000[a' + i + '];';
+    }
+  }
+  if (transition === '无转场') {
+    let concatIn = '';
+    for (let i = 0; i < n; i++) {
+      concatIn += '[v' + i + ']';
+      if (anyAudio) concatIn += '[a' + i + ']';
+    }
+    fc += concatIn + 'concat=n=' + n + ':v=1:a=' + (anyAudio ? 1 : 0) + '[v]' + (anyAudio ? '[a]' : '') + ';';
+    args.push('-filter_complex', fc, '-map', '[v]');
+    if (anyAudio) args.push('-map', '[a]');
+  } else {
+    const xf = transition === '闪白' ? 'fadewhite' : 'fade';
+    const durs = infos.map((x) => x.duration || 0);
+    // 视频 xfade 链
+    let cur = 'v0';
+    let offset = durs[0] - 0.12;
+    for (let i = 1; i < n; i++) {
+      const out = i === n - 1 ? 'vout' : 'x' + i;
+      fc += '[' + cur + '][v' + i + ']xfade=transition=' + xf + ':duration=0.12:offset=' + offset.toFixed(3) + '[' + out + '];';
+      cur = out;
+      offset += durs[i] - 0.12;
+    }
+    if (anyAudio) {
+      let acur = 'a0';
+      let aoffset = durs[0] - 0.12;
+      for (let i = 1; i < n; i++) {
+        const aout = i === n - 1 ? 'aout' : 'ax' + i;
+        fc += '[' + acur + '][a' + i + ']acrossfade=d=0.12:c1=tri:c2=tri[' + aout + '];';
+        acur = aout;
+        aoffset += durs[i] - 0.12;
+      }
+      args.push('-filter_complex', fc, '-map', '[vout]', '-map', '[aout]');
+    } else {
+      args.push('-filter_complex', fc, '-map', '[vout]');
+    }
+  }
+  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+  if (anyAudio) args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000'); else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  const info = await probeVideo(outPath);
+  return { outPath, duration: info.duration };
+}
+
+/** 烧字幕 drawtext 滤镜串（可拼进 assemblePlanned 的同一次编码）。 */
+function buildBurnFilter(dialogue, durationSec) {
+  const text = String(dialogue || '').trim();
+  if (!text) return '';
+  const dur = Math.max(1, Number(durationSec) || 15);
+  const sentences = text.split(/(?<=[。！？!?；;])/).map((x) => x.trim()).filter(Boolean);
+  const parts = sentences.length ? sentences : [text];
+  const seg = dur / parts.length;
+  const fontCandidates = [
+    'C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf', 'C:/Windows/Fonts/simsun.ttc',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+  ];
+  const font = fontCandidates.find((f) => { try { return fs.existsSync(f); } catch { return false; } });
+  const esc = (t) => t.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'").replace(/%/g, '\\%');
+  return parts.map((part, i) => {
+    const start = (i * seg).toFixed(2), end = ((i + 1) * seg).toFixed(2);
+    const wrapped = part.replace(/(.{14})/g, '$1\n');
+    return "drawtext=" + (font ? "fontfile='" + font.replace(/:/g, '\\:') + "':" : '')
+      + "text='" + esc(wrapped) + "':fontsize=42:fontcolor=white:borderw=3:bordercolor=black"
+      + ":x=(w-text_w)/2:y=h-text_h-60:enable='between(t," + start + "," + end + ")'";
+  }).join(',');
+}
+
+/** v7.8 后期烧字幕（可选）：一次 crf14 编码、原分辨率原帧率、音轨 copy。
+ * 失败抛错由调用方保留原片。能拼进装配编码时优先用 buildBurnFilter。 */
+async function burnSubtitleText(inPath, dialogue) {
+  const text = String(dialogue || '').trim();
+  if (!text) return inPath;
+  const info = await probeVideo(inPath);
+  const filters = buildBurnFilter(text, info.duration);
+  // 非 .mp4 输入（如 .mov）也要换名：旧版只替换 .mp4 后缀，输出=输入直接失败
+  const outPath = /\.[^.\\/]+$/.test(inPath)
+    ? inPath.replace(/\.[^.\\/]+$/, '_字幕.mp4') : inPath + '_字幕.mp4';
+  assertDistinct(inPath, outPath, '烧字幕');
+  const args = ['-v', 'error', '-y', '-i', inPath, '-vf', filters, '-map', '0:v:0'];
+  if (info.hasAudio) args.push('-map', '0:a:0');
+  args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p');
+  if (info.hasAudio) args.push('-c:a', 'copy'); else args.push('-an');
+  args.push('-movflags', '+faststart', outPath);
+  await runFfmpeg(args);
+  return outPath;
+}
+
+
+/** v7.10 上传前自动压缩（真机故障：参考视频经 zzai 上传 HTTP 413，
+ * 服务端单文件上限 50MB）。>45MB 的视频/图片/音频上传前先本地压缩到
+ * <45MB：视频转 720p（长边 ≤1280、保画幅保时长）+ 按时长限码率，
+ * 图片长边 ≤1920 转 jpg，音频转 128k mp3。压缩失败抛中文提示。
+ * 压缩产物放原文件旁 *_upload.*，源文件没变就复用，不重复压。 */
+const UPLOAD_TARGET_BYTES = 45 * 1024 * 1024; // 目标 <45MB（服务端上限 50MB，留余量）
+const VIDEO_EXTS = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'];
+const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp'];
+const AUDIO_EXTS = ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg'];
+
+/** 纯函数（单测覆盖）：判断要不要压 + 压缩参数。
+ * 视频码率 = 目标字节×8/时长 − 音频 128k，钳制 250–4000 kbps；
+ * 时长未知时给 1500 kbps 兜底（压完仍超会二压降码率）。 */
+function planUploadCompress(opts) {
+  const o = opts || {};
+  const size = Number(o.sizeBytes) || 0;
+  const ext = String(o.ext || '').toLowerCase();
+  const kind = VIDEO_EXTS.includes(ext) ? 'video' : IMAGE_EXTS.includes(ext) ? 'image' : AUDIO_EXTS.includes(ext) ? 'audio' : 'other';
+  const needed = size > UPLOAD_TARGET_BYTES;
+  const plan = { needed, kind, targetBytes: UPLOAD_TARGET_BYTES, sizeBytes: size };
+  if (!needed) return plan;
+  if (kind === 'video') {
+    const dur = Number(o.duration) || 0;
+    let kbps = dur > 0 ? Math.floor((UPLOAD_TARGET_BYTES * 8) / dur / 1000) - 128 : 1500;
+    plan.videoBitrateKbps = Math.min(4000, Math.max(250, kbps));
+    plan.audioBitrateKbps = 128;
+    // 720p：长边 ≤1280、保画幅、偶数尺寸（yuv420p 要求）
+    const w = Number(o.width) || 0, h = Number(o.height) || 0;
+    plan.scaleFilter = (w && h && w > h) ? "scale='min(1280,iw)':-2" : "scale=-2:'min(1280,ih)'";
+    plan.outExt = '.mp4';
+  } else if (kind === 'image') {
+    plan.scaleFilter = "scale='min(1920,iw)':-2";
+    plan.outExt = '.jpg';
+  } else if (kind === 'audio') {
+    plan.audioBitrateKbps = 128;
+    plan.outExt = '.mp3';
+  }
+  return plan;
+}
+
+async function compressForUpload(inPath) {
+  let stat;
+  try { stat = fs.statSync(inPath); } catch { return inPath; }
+  const ext = path.extname(inPath).toLowerCase();
+  let plan = planUploadCompress({ sizeBytes: stat.size, ext });
+  if (!plan.needed) return inPath;
+  const sizeMB = (stat.size / 1024 / 1024).toFixed(1);
+  if (plan.kind === 'other') {
+    throw new Error(`文件过大（${path.basename(inPath)}，${sizeMB}MB，上传上限 50MB），且这类文件没法自动压缩，请换小一点的文件再重试`);
+  }
+  const dir = path.dirname(inPath);
+  const base = path.basename(inPath, path.extname(inPath));
+  const outPath = path.join(dir, base + '_upload' + plan.outExt);
+  // 缓存复用：压缩产物比源文件新、已达标且能探出真实时长/尺寸才复用。
+  // 只看大小+时间会把上次压缩失败留下的残缺文件当成品上传（实测垃圾文件被复用）。
+  try {
+    const os = fs.statSync(outPath);
+    if (os.size > 0 && os.size <= UPLOAD_TARGET_BYTES && os.mtimeMs >= stat.mtimeMs) {
+      const ci = await probeVideo(outPath).catch(() => null);
+      const valid = ci && (plan.kind === 'image' ? ci.width > 0
+        : plan.kind === 'audio' ? ci.duration > 0
+        : ci.duration > 0 && ci.width > 0);
+      if (valid) return outPath;
+    }
+  } catch { /* 没有缓存，往下压 */ }
+  try {
+    if (plan.kind === 'video') {
+      const info = await probeVideo(inPath).catch(() => ({}));
+      plan = planUploadCompress({ sizeBytes: stat.size, ext, duration: info.duration, width: info.width, height: info.height });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const kbps = attempt === 0 ? plan.videoBitrateKbps : Math.max(200, Math.floor(plan.videoBitrateKbps * 0.55));
+        await runFfmpeg(['-v', 'error', '-y', '-i', inPath,
+          '-vf', plan.scaleFilter, '-c:v', 'libx264', '-preset', 'veryfast',
+          '-b:v', kbps + 'k', '-maxrate', kbps + 'k', '-bufsize', (kbps * 2) + 'k',
+          '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', plan.audioBitrateKbps + 'k',
+          '-movflags', '+faststart', outPath]);
+        if (fs.statSync(outPath).size <= UPLOAD_TARGET_BYTES) break;
+      }
+    } else if (plan.kind === 'image') {
+      await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vf', plan.scaleFilter, '-q:v', '3', outPath]);
+    } else {
+      await runFfmpeg(['-v', 'error', '-y', '-i', inPath, '-vn', '-c:a', 'libmp3lame', '-b:a', plan.audioBitrateKbps + 'k', outPath]);
+    }
+  } catch (e) {
+    try { fs.unlinkSync(outPath); } catch { /* 删残缺产物，免得下次被当缓存 */ }
+    throw new Error(`文件过大（${path.basename(inPath)}，${sizeMB}MB，上传上限 50MB），自动压缩失败：${String((e && e.message) || e).slice(0, 200)}。请手动把文件压缩到 50MB 以内再重试`);
+  }
+  const outSize = fs.existsSync(outPath) ? fs.statSync(outPath).size : 0;
+  if (!outSize || outSize > UPLOAD_TARGET_BYTES) {
+    throw new Error(`文件过大（${path.basename(inPath)}，${sizeMB}MB），自动压缩后仍有 ${(outSize / 1024 / 1024).toFixed(1)}MB，超过上传上限 50MB。请手动压缩或换小一点的文件再重试`);
+  }
+  return outPath;
+}
+
+/** 把一段原片加速/减速到目标段长（框架复刻外部线：原片比例映射到压缩时长）。
+ * factor = 原片段时长 / 目标时长；画面 setpts、声音 atempo 同倍率。 */
+async function speedClip(videoPath, outPath, startSec, sourceDurationSec, targetDurationSec) {
+  assertDistinct(videoPath, outPath, '变速切段');
+  const srcDur = Number(sourceDurationSec), tgtDur = Number(targetDurationSec);
+  if (!isFinite(srcDur) || srcDur <= 0 || !isFinite(tgtDur) || tgtDur <= 0
+    || !isFinite(Number(startSec)) || Number(startSec) < 0) {
+    throw new Error('变速切段参数不合
