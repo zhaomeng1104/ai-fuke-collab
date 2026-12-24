@@ -1,4 +1,8 @@
-;
+     renderZzaiState();
+      renderZzaiDialog();
+      renderAccountAccessBoxes();
+    }
+    if (!silent) toast('平台总余额：' + balanceSummaryText());
   }
   function renderZzaiDialog() {
     var out = $('zzaiLoggedOutBox'), inn = $('zzaiLoggedInBox');
@@ -1029,7 +1033,4 @@
         box.innerHTML = feeHtml('frame', { decompose: true, decomposeFeeText: decomposeFeeText(), durText: '—', count: c, saveTip: true, feeText: '—', totalLabel: '预计费用：', totalText: '—', noteText: '上传对标视频后自动算出生成费与预计费用；预计费用含拆解重写费（一次拆解供全部条数共用，金额见上行，以 zzai 账单为准）。' });
       } else {
         var fm = getModel(modSel.frame);
-        autoFitRes('frame');
-        var fres = effRes('frame');
-        var fratio = activeSegVal('frameRatioSeg', 'data-frame-ratio') || '9:16';
-        /* 预估只收整数秒（分数段
+        autoFitRes('fram
