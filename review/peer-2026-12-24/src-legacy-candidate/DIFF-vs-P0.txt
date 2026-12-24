@@ -1,0 +1,5 @@
+Files /tmp/p0-extract/src/main.js and /tmp/legacy-extract/src/main.js differ
+Files /tmp/p0-extract/src/preload.js and /tmp/legacy-extract/src/preload.js differ
+Files /tmp/p0-extract/src/renderer/app.js and /tmp/legacy-extract/src/renderer/app.js differ
+Files /tmp/p0-extract/src/renderer/index.html and /tmp/legacy-extract/src/renderer/index.html differ
+Files /tmp/p0-extract/src/reverse.js and /tmp/legacy-extract/src/reverse.js differ

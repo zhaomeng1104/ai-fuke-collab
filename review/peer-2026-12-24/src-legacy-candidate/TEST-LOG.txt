@@ -1,0 +1,8 @@
+candidate extract (asar 47217a43) + test/ overlay, Node v24.22.1, 2026-12-25 sandbox, 0 paid
+$ node test/v71537-legacy-preview.test.js
+v71537-legacy-preview PASS (默认不迁移/预览不落盘/确认建副本标记齐/原件哈希不变/四类拦截) exit=0
+$ node test/v71537-rev-history.test.js
+v71537 rev-history ok segments=9 secs=15+13+11+11+12+11+11+11+4 exit=0
+$ asar.createPackage(candidate-extract) -> sha256 47217a43f89f3ea6955e5f550eac17d1e33c66ec11f13aeeb5e142ad561f57a6 (exact)
+$ diff -rq P0-extract candidate-extract -> 5 files differ (see DIFF-vs-P0.txt)
+$ grep maskTrust|residualCheck|refineMaskComponents src -> 0 hits
