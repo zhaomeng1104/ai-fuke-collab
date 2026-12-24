@@ -1,0 +1,471 @@
+停并卸 src 释放 WebMediaPlayer。任务列表是 innerHTML 整
+     体重渲染，MutationObserver 负责把新出现的 video 挂上观察器。 */
+  var thumbObserver = null;
+  function ensureThumbObserver() {
+    if (thumbObserver) return thumbObserver;
+    thumbObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        var v = en.target;
+        if (en.isIntersecting) {
+          v.muted = true; v.playsInline = true;
+          if (!v.getAttribute('src')) v.src = v.getAttribute('data-src') || '';
+          if (v.classList.contains('vm-thumb-video')) return; /* N3：视频管理悬停400ms才播，不自动播放 */
+          var p = v.play && v.play();
+          if (p && p.catch) p.catch(function () {
+            // 自动播放被拦时定格 0.1 秒画首帧，不留黑屏
+            try { if (v.readyState >= 2 && v.currentTime < 0.05) v.currentTime = 0.1; } catch (e) {}
+          });
+        } else {
+          v.pause();
+          if (v.getAttribute('src')) { v.removeAttribute('src'); v.load(); }
+        }
+      });
+    }, { rootMargin: '100px' });
+    return thumbObserver;
+  }
+  function observeThumbVideos(root) {
+    var obs = ensureThumbObserver();
+    (root || document).querySelectorAll('video.task-thumb-video, video.vm-thumb-video').forEach(function (v) {
+      if (!v.__thumbObserved) {
+        v.__thumbObserved = true;
+        // 数据到了但没播起来（自动播放被拦）时定格 0.1 秒画首帧，不留黑屏
+        v.addEventListener('loadeddata', function () {
+          if (v.paused) { try { if (v.currentTime < 0.05) v.currentTime = 0.1; } catch (e) {} }
+        });
+        // 预览加载失败（成片被移走/损坏）明示，不留黑屏让用户猜
+        v.addEventListener('error', function () {
+          if (v.__thumbErr) return; v.__thumbErr = true;
+          var ph = document.createElement('div');
+          ph.className = 'vm-gen-ph';
+          ph.innerHTML = '<b>预览加载失败</b><span>成片文件可能被移走或损坏，点下载试试，或重新生成</span>';
+          if (v.parentNode) v.parentNode.replaceChild(ph, v);
+        }, true);
+        obs.observe(v);
+      }
+    });
+  }
+  new MutationObserver(function (muts) {
+    muts.forEach(function (m) {
+      m.addedNodes.forEach(function (n) {
+        if (n.nodeType !== 1) return;
+        if (n.matches && n.matches('video.task-thumb-video, video.vm-thumb-video')) observeThumbVideos(n.parentNode || document);
+        else if (n.querySelectorAll) observeThumbVideos(n);
+      });
+    });
+  }).observe(document.body, { childList: true, subtree: true });
+  observeThumbVideos(document);
+  /* 向导队列已随向导去掉：任务列表只在各功能页（视频生成 / 模板 / 商品 /
+     框架 / 1:1 / 画质提升 / 视频反推）和「视频管理」里看 */
+  function refreshTaskLists() {
+    renderModLists();
+    if (view === 'videos') renderVm();
+    if (view === 'funds') renderFunds();
+  }
+  function renderModLists() {
+    ['gen', 'prod', 'frame', 'enh', 'rev', 'swap', 'wm', 'sub'].forEach(function (p) { renderModList(p); });
+    renderR11Tasks();
+  }
+  function renderModList(page) {
+    var map = { gen: ['genTaskList', 'genTaskEmpty', ['gen', 'tpl', 'prod']], prod: ['prodTaskList', 'prodTaskEmpty', ['prod']], frame: ['frameTaskList', 'frameTaskEmpty', ['frame']], enh: ['enhTaskList', 'enhTaskEmpty', ['enh']], rev: ['revTaskList', 'revTaskEmpty', ['rev']], swap: ['swapTaskList', 'swapTaskEmpty', ['swap']], wm: ['wmTaskList', 'wmTaskEmpty', ['wm']], sub: ['subTaskList', 'subTaskEmpty', ['sub']] };
+    var cfg = map[page];
+    if (!cfg) return;
+    var list = $(cfg[0]), empty = $(cfg[1]);
+    if (!list) return;
+    var sub = tasks.filter(function (t) { return cfg[2].indexOf(t.kind || 'gen') >= 0; });
+    if (empty) empty.style.display = sub.length ? 'none' : '';
+    var endLine = list.parentNode ? list.parentNode.querySelector('.task-list-end') : null;
+    if (endLine) endLine.style.display = sub.length ? '' : 'none';
+    list.innerHTML = sub.map(taskItemHtml).join('');
+    observeThumbVideos(list);
+  }
+
+  function openDetail(id) {
+    var t = tasks.find(function (x) { return x.id === id; });
+    if (!t) return;
+    var d0 = $('detailDialog');
+    if (d0) d0.setAttribute('data-task-id', id);
+    var title = $('detailTitle');
+    if (title) title.textContent = t.name || t.id;
+    var body = $('detailBody');
+    if (body) {
+      /* 实际发送的提示词要看得见：模板/商品/框架任务显示的是拆解重写后的
+         提示词（提交前那一步的产物），1:1 显示的是 8 条自动组合的提示词，
+         这样用户能核对“产品到底换没换”而不是只信按钮 */
+      var promptText = (t.kindData && t.kindData.prompt) || t.script || '';
+      var promptLabel = (t.kind === 'tpl' || t.kind === 'prod' || t.kind === 'frame') ? '提示词（拆解重写后，实际发送）' : '提示词（实际发送）';
+      body.innerHTML = '<div class="kv"><span>状态</span><b>' + esc(statusLabel(t.status)) + '</b></div>'
+        + '<div class="kv"><span>模型</span><b>' + esc((typeof localTaskLabel === 'function' ? localTaskLabel(t) : '') || t.model || t.modelKey || '') + '</b></div>'
+        + '<div class="kv"><span>时长</span><b>' + (taskDur(t) ? fmtDur(taskDur(t)) : '—') + '</b></div>'
+        + (t.estCost ? '<div class="kv"><span>预计费用</span><b>' + money(t.estCost) + '</b></div>' : '')
+        + (t.spent !== undefined && t.spent !== null ? '<div class="kv"><span>实际扣费</span><b>¥' + Number(t.spent).toFixed(2) + '</b></div>' : '')
+        + ((t.failReason || t.error) ? '<div class="kv"><span>失败原因</span><b>' + esc(t.failReason || t.error) + '</b></div>' : '')
+        + (t.outputPath ? '<div class="kv"><span>成片</span><b>' + esc(t.outputPath) + '</b></div>' : '')
+        + ((t.jobUnknownSlots && t.jobUnknownSlots.length)
+          ? '<div style="margin-top:10px;color:var(--red);font-size:13px">有提交结果未知（' + esc(t.jobUnknownSlots.join('、')) + '）：请求可能已到平台建了任务并扣费，直接重试会重复扣费。先去平台后台核对，确认没有这条任务/扣费后，再点下面按钮允许重提。</div>'
+            + '<button class="btn small danger" type="button" data-task-ack-unknown="' + esc(t.id) + '" style="margin-top:8px">已核对后台无此任务，允许重提</button>'
+          : '')
+        + (promptText ? '<div style="margin-top:10px"><span>' + promptLabel + '</span><div style="font-size:13px;margin-top:4px">' + esc(promptText) + '</div></div>' : '');
+    }
+    var d = $('detailDialog');
+    if (d && !d.open) d.showModal();
+  }
+
+  /* ================= 画质提升 ================= */
+  function renderEnhList() {
+    var list = $('enhList'), empty = $('enhEmpty');
+    if (!list) return;
+    if (empty) empty.style.display = enhState.files.length ? 'none' : '';
+    list.innerHTML = enhState.files.map(function (f, i) {
+      var res = (f.width && f.height) ? (f.width + '×' + f.height) : '';
+      var warn = f.overLimit ? '<span class="enh-warn">' + esc(f.overLimit) + '（提交时跳过）</span>' : '';
+      var resSel = '<select data-enh-res="' + i + '" aria-label="目标分辨率"><option value="720P"' + (f.targetRes === '720P' ? ' selected' : '') + '>720P</option><option value="1080P"' + (f.targetRes !== '720P' ? ' selected' : '') + '>1080P</option></select>';
+      var fpsSel = '<select data-enh-fps="' + i + '" aria-label="帧率"><option value="30"' + (f.fps !== 60 ? ' selected' : '') + '>30fps</option><option value="60"' + (f.fps === 60 ? ' selected' : '') + '>60fps</option></select>';
+      return '<div class="enh-row"><span class="enh-name">' + esc(f.name) + '</span><span class="enh-meta">' + (f.sizeMB ? f.sizeMB.toFixed(1) + 'MB' : '') + ' · ' + (f.duration ? fmtDur(f.duration) : '') + (res ? ' · ' + res : '') + '</span>' + warn + '<span class="enh-ctl">目标分辨率 ' + resSel + ' 帧率 ' + fpsSel + '</span><span class="badge ' + (f.status === 'done' ? 'b-done' : (f.status === 'running' ? 'b-run' : (f.status === 'failed' ? 'b-fail' : 'b-wait'))) + '">' + (f.status === 'done' ? '已完成' : (f.status === 'running' ? '处理中' : (f.status === 'failed' ? '失败' : '等待中'))) + '</span><button class="btn small danger" type="button" data-enh-del="' + i + '">删除</button></div>';
+    }).join('');
+    var fee = $('enhFeeBox');
+    if (fee) fee.innerHTML = '<div class="fr"><span>预计消耗：¥0.00（本机免费）</span></div><div class="fee-note">AI超分（Real-ESRGAN，需独显，生成式增强非无损还原，耗时较长）或快速放大（ffmpeg）。提升到 720P/1080P，单个 ≤128MB、≤300 秒，一次最多 10 个。</div>';
+    var selCnt = $('enhSelCount');
+    if (selCnt) selCnt.textContent = '已选文件 (' + enhState.files.length + '/10)';
+    var clearBtn = $('enhClearBtn');
+    if (clearBtn) clearBtn.disabled = !enhState.files.length;
+    var esb = $('enhSubmitBtn');
+    if (esb) esb.disabled = !!submitLocks['enhSubmitBtn'] || !enhState.files.length;
+  }
+  async function submitEnhance() {
+    if (!enhState.files.length) { toast('请先上传视频'); return; }
+    /* A-24：顶部默认值读 #enhResSeg button.active 的 data-enh-res
+       （之前读不存在的 .seg-btn.active 恒回退 1080P） */
+    var resBtn = document.querySelector('#enhResSeg button.active');
+    var res = (resBtn && resBtn.getAttribute('data-enh-res')) || '1080P';
+    var fps = parseInt(($('enhFps') || {}).value, 10) || 30;
+    /* A-25：按每行下拉取值提交；A-26：超限文件只列出警告，提交时跳过 */
+    var modeBtn = document.querySelector('#enhModeSeg button.active'); var mode = (modeBtn && modeBtn.getAttribute('data-enh-mode')) || 'ai';
+    var items = enhState.files.filter(function (f) { return !f.overLimit; }).map(function (f) { return { path: f.path, name: f.name, targetRes: f.targetRes || res, fps: f.fps || fps, mode: mode }; });
+    if (!items.length) { toast('没有合规视频（超限的已标红，不会提交）'); return; }
+    var skipped = enhState.files.length - items.length;
+    if (!lockBtn('enhSubmitBtn')) return;
+    try {
+      var r = await window.api.submitEnhance(items);
+      if (!r.ok) { toast(r.error || '提交失败'); return; }
+      (r.tasks || []).forEach(function (tk) {
+        var f = enhState.files.find(function (x) { return x.name === tk.sourceName; });
+        if (f) { f.status = 'running'; f.taskId = tk.id; }
+      });
+      renderEnhList();
+      toast('画质提升已开始（' + (mode === 'ai' ? '本地AI超分，免费，需独显' : '快速放大，免费') + '），' + ((r.tasks && r.tasks.length) || 0) + ' 个文件依次处理，完成后在右侧任务列表查看' + (skipped ? '（已跳过 ' + skipped + ' 个超限文件）' : ''));
+    } finally { unlockBtn('enhSubmitBtn'); renderEnhList(); }
+  }
+
+  /* ================= 视频反推 ================= */
+  /* A-31：反推结果区渲染帧缩略图——用任务对象 revResult.frames 里主进程
+     本机 ffmpeg 抽帧得到的真实帧图（{at, dataUrl}，一帧一张小图，配分镜
+     序号与时间点，与上方“分镜语言”的分镜 N 序号一一对应）；frames 为空
+     或某帧没有图时如实写“无图/没有抽到帧图”，不编造不存在的图。 */
+  function renderRevFrames(res) {
+    var box = $('revFrames');
+    if (!box) return;
+    var frames = (res && res.frames) || [];
+    if (!frames.length) {
+      box.innerHTML = '<span style="font-size:12.5px;color:var(--muted)">本次反推没有抽到帧图（视频可能过短或抽帧失败），分镜时间点见上方“分镜语言”。</span>';
+      return;
+    }
+    box.innerHTML = frames.map(function (f, i) {
+      var src = (f && (f.dataUrl || (f.path ? fileUrl(f.path) : ''))) || '';
+      var at = (f && isFinite(f.at)) ? f.at : null;
+      var cap = '分镜 ' + (i + 1) + (at !== null ? ' · ' + at.toFixed(1) + 's' : '');
+      if (!src) return '<figure class="rev-frame"><span class="rev-frame-ph">无图</span><figcaption>' + esc(cap) + '</figcaption></figure>';
+      return '<figure class="rev-frame"><img src="' + esc(src) + '" alt="' + esc(cap) + '" loading="lazy"><figcaption>' + esc(cap) + '</figcaption></figure>';
+    }).join('');
+  }
+  /* v7.15.37 定稿A 整任务绑定：selectedRevTaskId+taskVersion+
+     sourceFingerprint+dirty。回填只认选中任务，删 prompt 反查与
+     跨任务取图；所有可编辑字段纳入 dirty，迟到事件不抢选中。 */
+  var selectedRevTaskId = null, selectedRevTaskVersion = 0, selectedRevSnapshot = null, loadedRevPrompt = '', revLoadedSnapshot = '';
+  var RB = window.RevBinding;
+  function revBindingState() {
+    return { selectedRevTaskId: selectedRevTaskId, selectedRevTaskVersion: selectedRevTaskVersion, selectedRevSnapshot: selectedRevSnapshot };
+  }
+  function revSnapshotCurrent(snap) { return RB.snapshotCurrent(snap, revBindingState(), tasks); }
+  function clearRevSelection() {
+    selectedRevTaskId = null; selectedRevTaskVersion++; selectedRevSnapshot = null; revLoadedSnapshot = '';
+  }
+  function revEditableSnapshot() {
+    return RB.editableSnapshot({ prompt: ($('revPrompt') || {}).value || '',
+      prodName: ($('revProdName') || {}).value || '', prodInfo: ($('revProdInfo') || {}).value || '',
+      country: ($('revCountry') || {}).value || '', lang: ($('revLang') || {}).value || '',
+      useProd: !!revState.useProd, imgs: revState.imgs.map(function (x) { return x.path; }),
+      struct: ($('revStruct') || {}).value || '', shots: ($('revShots') || {}).value || '',
+      lines: ($('revLines') || {}).value || '',
+      video: revState.video || null, videoName: revState.videoName || '',
+      duration: revState.duration == null ? null : revState.duration,
+      sourceDuration: revState.sourceDuration == null ? null : revState.sourceDuration,
+      sizeMB: revState.sizeMB == null ? null : revState.sizeMB });
+  }
+  function revIsDirty() {
+    if (selectedRevTaskId) return revEditableSnapshot() !== revLoadedSnapshot;
+    /* 无选中态手改草稿也保护：任一可编辑内容非空即 dirty */
+    return !!(($('revPrompt')||{}).value || ($('revStruct')||{}).value || ($('revShots')||{}).value ||
+      ($('revLines')||{}).value || ($('revProdName')||{}).value || ($('revProdInfo')||{}).value ||
+      revState.imgs.length || revState.video);
+  }
+  function revIsLegacy(res) { return !res || !(Array.isArray(res.segments) && res.segments.length); }
+  function fillRevResult(res, task) {
+    if (!res) return false;
+    if (task && revIsDirty() && !(selectedRevTaskId === task.id && revEditableSnapshot() === revLoadedSnapshot)) { /* 同卡/无选中草稿都保护 */
+      toast('当前反推内容已修改，未覆盖你的修改；想切换历史结果请先复制保存并清空，再点这张卡'); return false;
+    }
+    var promptEl = $('revPrompt');
+    if (promptEl) promptEl.value = res.prompt || '';
+    if (task) { selectedRevTaskId = task.id; selectedRevTaskVersion++; selectedRevSnapshot = RB.makeSnapshot(task, selectedRevTaskVersion); }
+    loadedRevPrompt = res.prompt || '';
+    var kd = (task && task.kindData) || {};
+    var dur = (res.info && Number(res.info.duration)) || (task && Number(task.sourceDuration)) || null;
+    if (dur) revState.duration = dur;
+    revState.sourceDuration = dur;
+    var srcVideo = (task && task.sourceVideo) || kd.videoPath || null;
+    if (srcVideo) { revState.video = srcVideo; revState.videoName = kd.videoName || (task && task.sourceName) || revState.videoName; }
+    else if (task) { revState.video = null; revState.videoName = ''; toast('这条历史反推的源视频路径已失效，仅可查看/复制结果；重新生成或重新反推请重新上传视频'); }
+    revState.sizeMB = (task && Number(task.sourceSizeMB)) || revState.sizeMB || null;
+    var prodImgs = (Array.isArray(res.prodImgs) && res.prodImgs.length ? res.prodImgs
+      : (Array.isArray(kd.prodImgs) ? kd.prodImgs : (kd.prodImg ? [kd.prodImg] : []))).slice(0, 9);
+    revState.imgs = prodImgs.map(function (pp) { return { path: pp, name: String(pp).split(/[\\/]/).pop() || '商品图' }; });
+    revState.useProd = RB.resolveUseProd(kd, prodImgs); /* 按保存值恢复，false+有图仍 false */
+    var seg = $('revProdSeg');
+    if (seg) seg.querySelectorAll('button').forEach(function (b) { b.classList.toggle('active', (b.getAttribute('data-rev-prod') === 'on') === revState.useProd); });
+    var block = $('revProdBlock'); if (block) block.style.display = revState.useProd ? '' : 'none';
+    if ($('revProdName')) $('revProdName').value = kd.prodName || '';
+    if ($('revProdInfo')) $('revProdInfo').value = kd.prodInfo || '';
+    if ($('revCountry')) $('revCountry').value = kd.country || '中国';
+    if ($('revLang')) $('revLang').value = (kd.lang === '中文' ? '普通话' : (kd.lang || '普通话'));
+    var chips = $('revProdImgChips'); if (chips) chips.innerHTML = revState.imgs.map(function (x) { return '<span class="chip"><img src="' + esc(fileUrl(x.path)) + '" alt="">' + esc(x.name) + '</span>'; }).join('');
+    var structEl = $('revStruct');
+    if (structEl) structEl.textContent = (revIsLegacy(res) ? '【旧版结果，仅可查看/复制；重新生成请先重新反推】' : '') + (res.structure || '');
+    var shotsEl = $('revShots'); if (shotsEl) shotsEl.textContent = res.shots || '';
+    var linesEl = $('revLines'); if (linesEl) linesEl.textContent = res.lines || res.linesNote || '（未转写到台词，请自行填写）';
+    renderRevFrames(res);
+    var box = $('revResult'); if (box) box.classList.remove('hidden');
+    if (revIsLegacy(res)) toast('旧版反推结果仅可查看/复制；重新生成请先重新反推');
+    revLoadedSnapshot = revEditableSnapshot();
+    var regenBtn = $('revRegenBtn');
+    if (regenBtn) { var missingSrc = !revIsLegacy(res) && !revState.video;
+      regenBtn.disabled = missingSrc;
+      regenBtn.title = missingSrc ? '源视频路径已失效，重新上传视频后才能重新生成' : ''; }
+    return true;
+  }
+  function restoreLatestRevResult() {
+    var promptEl = $('revPrompt');
+    if (promptEl && promptEl.value.trim()) return false;
+    for (var i = 0; i < tasks.length; i++) {
+      var t = tasks[i];
+      if (t.kind === 'rev' && t.status === 'done' && t.revResult) return fillRevResult(t.revResult, t);
+    }
+    return false;
+  }
+  function renderRevStart() {
+    var b = $('revStartBtn');
+    if (!b) return;
+    b.disabled = !!submitLocks['revStartBtn'] || !revState.video;
+    var mins = revState.duration ? Math.max(1, Math.ceil(revState.duration / 60)) : null;
+    b.textContent = '开始反推（≤180秒/≤150MB/最多60镜；预计费用：本机抽帧 ¥0.00' + (mins ? '；有声且已登录 key 时 ASR 约 ¥' + (mins * 0.10).toFixed(2) + '（约 ¥0.10/分钟 × ' + mins + ' 分钟）' : '；有声且已登录 key 时 ASR 约 ¥0.10/分钟') + ' + 整视频视觉约 ¥0.02+时长×¥0.007/秒（15秒约¥0.13、封顶¥0.30））';
+  }
+  async function submitReverse() {
+    if (!revState.video) { toast('请先上传视频'); return; }
+    if (revState.duration && revState.duration > 180) { toast('视频超过 180 秒上限（本地增强反推最多60镜），请先切段再反推'); return; }
+    if (revState.sizeMB && revState.sizeMB > 150) { toast('视频超过 150MB 上限，请压缩或切段再反推'); return; }
+    if (!lockBtn('revStartBtn')) return; // 连点会重复建反推任务、重复调 ASR/视觉扣费
+    try {
+    // 视频反推是本机读信息 + 抽帧，提示词按实测值拼；有声且已登录 key 时
+    // 自动调 ASR 转写对白（约 ¥0.10/分钟音频），无声/无 key 时不调、不花钱
+    // F-03：商品素材上限 9 张：prodImgs 带全 9 张路径（之前只传 prodImg 第 1 张，
+    // 第 2 张起提交时丢弃）；prodImg 保留第 1 张，兼容已存的老任务
+    var r = await window.api.submitReverse({ video: { path: revState.video, name: revState.videoName || revState.video, duration: revState.duration }, modelKey: modSel.rev, kindData: { useProd: revState.useProd, prodImg: revState.imgs[0] ? revState.imgs[0].path : null, prodImgs: revState.imgs.map(function (x) { return x.path; }), prodName: ($('revProdName') || {}).value || '', prodInfo: ($('revProdInfo') || {}).value || '', country: ($('revCountry') || {}).value || '中国', lang: ($('revLang') || {}).value || '中文' } });
+    if (!r.ok) { toast(r.error || '反推失败'); return; }
+    if (r.task && r.task.id) { selectedRevTaskId = r.task.id; selectedRevTaskVersion++; selectedRevSnapshot = null; revLoadedSnapshot = revEditableSnapshot(); }
+    toast('反推已开始（本机读信息 + 抽帧；有声且已登录 key 时 ASR 转写约 ¥0.10/分钟 + 整视频视觉约 ¥0.02+时长×¥0.007/秒（封顶¥0.30），以 zzai 账单为准），完成后自动显示结果');
+    renderModList('rev');
+    } catch (e) { toast('反推提交失败：' + ((e && e.message) || e)); }
+    finally { unlockBtn('revStartBtn'); renderRevStart(); }
+  }
+
+  /* ================= 视频管理 / 发布模板 / 模板管理 / 资金明细 ================= */
+  /* 视频管理卡片（照原站 history 页）：视频缩略图为主体，可播放；左上勾选、
+     右上静音；标签（模板 / 模型名）；时长 + 比例 + 日期时间；不要标题行、
+     不要状态文字；按钮只有下载 / 画质提升 / 删除。点视频画面只播放，不弹详情。
+     生成中（2026-12-07 用户决定，按原站 14:10 实测）：蓝绿渐变占位卡，
+     大字“生成中...”+ 小字“您可以关掉页面，暂时离开”，无进度条、无百分比、
+     无已用时间、无阶段文字，按钮只有删除；失败：显示失败原因 + 重试。
+     成片文件在本机时不看 status，一律按完成卡预览 + 下载/画质提升/删除，
+     不给拉取/开始和说明文字（状态停在 waiting 时曾黑屏无下载，2026-12-19 修） */
+  function vmCardHtml(t) {
+    var d = taskDur(t);
+    var dur = d ? Math.ceil(d) + 's' : '—';
+    var ratio = t.ratio || '9:16';
+    var tags = [];
+    if (t.kind === 'tpl' && t.kindData && t.kindData.tplName) tags.push('爆款模板');
+    else if (t.kind === 'prod') tags.push('商品生视频');
+    else if (t.kind === 'gen') tags.push('视频生成');
+    else if (t.kind === 'r11') tags.push('视频复刻 1:1');
+    else if (t.kind === 'frame') tags.push('框架复刻');
+    else if (t.kind === 'enh') tags.push('画质提升');
+    else if (t.kind === 'rev') tags.push('视频反推');
+    else if (t.kind === 'swap') tags.push('角色替换');
+    else if (t.kind === 'wm') tags.push('去水印');
+    else if (t.kind === 'sub') tags.push('去字幕');
+    var modelName = (typeof localTaskLabel === 'function' ? localTaskLabel(t) : '') || t.model || t.modelKey || '';
+    if (modelName) tags.push(modelName);
+    /* v7.7：视频管理卡同样标明 1:1 生成方式（逐段/一起） */
+    if (t.kind === 'r11') tags.push(t.genMode === 'parallel' ? '一起生成' : '逐段生成');
+    /* 成片文件真在本机（主进程 outputExists 核实）就按原站完成卡显示，
+       不看 status：状态停在 waiting/running/failed 也必须预览 + 下载，
+       不显示拉取成片/开始生成/说明文字（点了会重复提交扣费）。
+       无成片才分：生成中蓝绿占位仅删除；等待才拉取/开始；失败才重试。 */
+    var hasOutput = !isGatePaused(t) && !!(t.outputPath && t.outputExists === true && t.status !== 'running' && !(t.hasRemoteTask && t.status !== 'done')); /* 暂停卡优先：首段落盘也不算成片，显示重试/停下/删除 */ /* v7.15.20第7项:平台未完成/状态未知不显示下载 */
+    var media = '';
+    if (hasOutput) {
+      /* 与任务卡同口径懒加载自动播放：preload=metadata 不画首帧会黑屏，
+         data-src 进视口才挂 src 播放，滚出卸掉释放播放器 */
+      media = '<video id="vmVideo-' + esc(t.id) + '" class="vm-thumb-video" data-vm-play="' + esc(t.id) + '" data-vm-hover="1" data-src="' + esc(fileUrl(t.outputPath)) + '" muted loop playsinline preload="metadata" title="悬停400ms播放"></video>';
+    } else if (t.status === 'running') {
+      media = '<div class="vm-gen-ph" title="生成中..."><b>生成中…</b><span>您可以关掉页面，暂时离开</span></div>';
+    } else if (t.outputPath && t.outputExists === false) {
+      media = '<div class="vm-gen-ph"><b>成片文件找不到了</b><span>可能被移走或删除，点开始生成可凭任务号恢复</span></div>';
+    } else {
+      media = '<img src="' + esc(t.thumb || THUMB_PLACEHOLDER) + '" alt="" onerror="this.style.display=\'none\'">';
+    }
+    var prog = '';
+    if (!hasOutput && t.status === 'failed') {
+      prog = '<div class="vm-meta" data-vm-note style="color:var(--red)" title="生成失败：' + esc(t.failReason || t.error || '未知原因') + '">视频处理: 失败 · ' + esc(t.failReason || t.error || '未知原因') + '</div>';
+    } else if (!hasOutput && t.status === 'waiting') {
+      prog = '<div class="vm-meta" data-vm-note style="color:var(--muted)">' + (t.hasRemoteTask ? '已有平台任务号，客户端自动对账拉取中，不重复提交' : '等待开始，点开始生成继续') + '</div>';
+    }
+    /* N3：卡片只保留下载/画质提升/删除；仅已完成/失败可删，等待/生成中删除禁用 */
+    var vmDeletable = hasOutput || t.status === 'done' || t.status === 'failed' || t.status === 'waiting'; /* 等待坏卡也能删 */
+    var delBtn = vmDeletable
+      ? '<button class="btn small btn-red-line" type="button" data-task-del="' + esc(t.id) + '">删除</button>'
+      : '<button class="btn small btn-red-line" type="button" disabled title="仅已完成/失败可删" data-task-del="' + esc(t.id) + '">删除</button>';
+    var actions = '';
+    if (isGatePaused(t)) {
+      actions = gatePausedActions(t);
+    } else if (hasOutput) {
+      actions = '<button class="btn small primary" type="button" data-task-download="' + esc(t.id) + '">下载</button>'
+        + '<button class="btn small btn-green-line" type="button" data-task-enhance="' + esc(t.id) + '">画质提升</button>'
+        + delBtn;
+    } else {
+      actions = (t.status === 'failed' ? '<button class="btn small primary" type="button" data-task-retry="' + esc(t.id) + '">' + (t.hasRemoteTask ? '拉取成片' : '重试') + '</button>' + delBtn
+        : (t.status === 'waiting' ? '<button class="btn small primary" type="button" data-task-start="' + esc(t.id) + '">' + (t.hasRemoteTask ? '拉取成片' : '开始生成') + '</button>' + delBtn : '')); /* 未完成不显示下载/画质提升，等待/失败保留删除 */
+    }
+    return '<div class="vm-card" data-vm-card="' + esc(t.id) + '">'
+      + '<div class="vm-media">' + media
+      + '<input type="checkbox" class="vm-check" data-task-check="' + esc(t.id) + '"' + (selected[t.id] ? ' checked' : '') + (vmDeletable ? '' : ' disabled title="仅已完成/失败可选"') + '>'
+      + (hasOutput ? '<button type="button" class="vm-mute" data-vm-mute="' + esc(t.id) + '" aria-label="静音切换">🔇</button>' : '')
+      + '</div>'
+      + '<div class="vm-body">'
+      + (tags.length ? '<div class="vm-tags">' + tags.map(function (g) { return '<span class="vm-tag">' + esc(g) + '</span>'; }).join('') + '</div>' : '')
+      +  '<div class="vm-meta"><span class="vm-dur">' + esc(dur) + '</span>' + (t.kind === 'enh' ? '' : ' · ' + esc(ratio)) + ' · ' + esc(fmtDateTime(t.createdAt)) + '</div>'
+      + prog
+      + '<div class="vm-actions">' + actions + '</div></div></div>';
+  }
+  /* 视频管理页画质提升：有成片才进队列（复用本机 ffmpeg 画质提升，免费）；
+     没成片只提示，不做假按钮 */
+  var enhanceInFlight = {};
+  async function enhanceVmTask(id) {
+    if (enhanceInFlight[id]) return; // 连点不重复建画质提升任务
+    var t = tasks.find(function (x) { return x.id === id; });
+    if (!t) return;
+    if (!t.outputPath) { toast('这条任务还没有成片，无法画质提升'); return; }
+    enhanceInFlight[id] = true;
+    try {
+      var r = await window.api.submitEnhance([{ path: t.outputPath, name: t.sourceName || t.name || t.id, targetRes: '1080P', fps: 30 }]);
+      if (!r.ok) { toast(r.error || '提交失败'); return; }
+      toast('已加入画质提升队列（本机放大增强，非AI超分，免费），完成后在任务列表查看');
+      refreshTaskLists();
+    } catch (e) { toast('画质提升提交失败：' + ((e && e.message) || e)); }
+    finally { delete enhanceInFlight[id]; }
+  }
+  function updateVmHeader() {
+    var all = $('vmSelectAll');
+    var cnt = $('vmSelCount');
+    var sel = tasks.filter(function (t) { return selected[t.id]; }).length;
+    if (all) all.checked = tasks.length > 0 && sel === tasks.length;
+    if (cnt) cnt.textContent = '全选可选 (' + sel + '/' + tasks.length + ')';
+    var dl = $('vmBatchDlBtn'), del = $('vmBatchDelBtn');
+    if (dl) dl.disabled = !sel || !!submitLocks['vmBatchDlBtn'];
+    if (del) del.disabled = !sel || !!submitLocks['vmBatchDelBtn'];
+  }
+  var vmSig = '';
+  function renderVm() {
+    var grid = $('vmGrid'), empty = $('vmEmpty');
+    if (!grid) return;
+    /* 按 id 去重兜底：连点提交曾一次建出两个同名任务（提交按钮现已防连点） */
+    var seen = {}, list = [];
+    tasks.forEach(function (t) { if (!seen[t.id]) { seen[t.id] = true; list.push(t); } });
+    var q = (($('vmSearch')||{}).value||'').trim().toLowerCase();
+    var kf = ($('vmKindFilter')||{}).value||'';
+    var sf = ($('vmStatusFilter')||{}).value||'';
+    if (q) list=list.filter(function(t){return ((t.name||'')+' '+(t.sourceName||'')+' '+(t.model||'')).toLowerCase().indexOf(q)>=0;});
+    if (kf) list=list.filter(function(t){return t.kind===kf;});
+    if (sf) list=list.filter(function(t){return t.status===sf;});
+    if (empty) empty.style.display = list.length ? 'none' : '';
+    if (!list.length) { grid.innerHTML = ''; vmSig = ''; updateVmHeader(); return; }
+    /* 签名只含 id / 状态 / 成片 / 失败原因：签名不变时跳过重画，免得打断
+       正在播放的卡片视频；进行中卡片的进度/已用时间只原地刷新 */
+    var sig = q+'|'+kf+'|'+sf+'|'+list.map(function (t) { return t.id + ':' + t.status + ':' + (t.outputPath || '') + ':' + (t.outputExists ? '1' : '0') + ':' + (t.hasRemoteTask ? 'r' : '') + ':' + (t.failReason || ''); }).join('|');
+    if (sig === vmSig) {
+      /* 签名不变时跳过重画，免得打断正在播放的卡片视频；生成中卡片是原站
+         占位卡（无进度条/百分比可刷新），这里只刷新表头勾选状态 */
+      updateVmHeader();
+      return;
+    }
+    vmSig = sig;
+    grid.innerHTML = list.map(vmCardHtml).join('');
+    observeThumbVideos(grid);
+    updateVmHeader();
+  }
+  var tplMgrTab = 'sell';
+  function renderTplMgr() {
+    var list = $('tplMgrList'), count = $('tplmgrCount');
+    if (!list) return;
+    document.querySelectorAll('[data-prod-len]').forEach(function (b) { b.addEventListener('click', function () { prodSetLenMode(b.getAttribute('data-prod-len')); }); });
+    document.querySelectorAll('[data-frame-len]').forEach(function (b) { b.addEventListener('click', function () { frameSetLenMode(b.getAttribute('data-frame-len')); }); });
+    document.querySelectorAll('[data-sd-len]').forEach(function (b) { b.addEventListener('click', function () { sdSetLenMode(b.getAttribute('data-sd-len')); }); });
+    var sdLongRange = $('sdDurLong');
+    if (sdLongRange) sdLongRange.addEventListener('input', function () { var lv = $('sdDurLongVal'); if (lv) lv.textContent = sdDurNow() + 's'; syncSdModel(); });
+    document.querySelectorAll('[data-tplmgr-tab]').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tplmgr-tab') === tplMgrTab); });
+    var all = allTpls();
+    var rows = tplMgrTab === 'sell' ? all.filter(function (t) { return !!t.user; })
+      : tplMgrTab === 'fav' ? all.filter(function (t) { return !!favTpls[t.id]; })
+      : all.filter(function (t) { return !t.user; });
+    if (count) count.textContent = (tplMgrTab === 'sell' ? '我的出售（本机）' : tplMgrTab === 'fav' ? '收藏' : '解锁') + ' ' + rows.length + ' 个';
+    if (!rows.length) { list.innerHTML = '<div class="empty">' + (tplMgrTab === 'sell' ? '还没有本机发布的模板。去「发布模板」页发布（本地记录，不冒充云端出售）。' : tplMgrTab === 'fav' ? '还没有收藏模板。在模板详情点「加入收藏」。' : '暂无解锁模板。') + '</div>'; return; }
+    list.innerHTML = rows.map(function (t) {
+      var isUser = !!t.user;
+      return '<div class="tplmgr-row"><img src="' + esc(t.img) + '" alt=""><b>' + esc(t.name) + '</b><span>' + esc(t.cat) + ' · ' + esc(t.dur) + ' 秒' + (t.struct ? ' · ' + esc(t.struct) : '') + '</span>'
+        + '<button class="btn small" type="button" data-tplmgr-use="' + esc(t.id) + '">去使用</button>'
+        + (isUser ? '<button class="btn small danger" type="button" data-tplmgr-del="' + esc(t.id) + '">删除</button>' : '<span class="tag-gray">内置</span>')
+        + '</div>';
+    }).join('');
+  }
+  function renderFunds() {
+    renderFundsBalances();
+    var list = $('fundsList'), empty = $('fundsEmpty');
+    if (!list) return;
+    /* A-44：去掉 estCost/spent 过滤，全列任务，无金额的行显示“以客户端预估为准” */
+    var rows = tasks.slice();
+    if (empty) empty.style.display = rows.length ? 'none' : '';
+    var kindLabel = { gen: '视频生成', tpl: '模板生视频', prod: '商品生视频', frame: '框架复刻', r11: '视频复刻 1:1', enh: '画质提升', rev: '视频反推', swap: '角色替换', wm: '去水印', sub: '去字幕' };
+    list.innerHTML = rows.map(function (t) {
+      /* A-43：行信息补模式 · 创建时间 · 模型 · 分辨率 */
+      var mode = kindLabel[t.kind] || (t.kind || '—');
+      if (t.mode === 'long') mode += ' · 长视频';
+      var amount = (t.spent !== undefined && t.spent !== null)
+        ? ('实扣 ¥' + Number(t.spent).toFixed(2))
+        : (t.estCost ? ('预计 ¥' + Number(t.estCost).toFixed(2)) : '以客户端预估为准');
+      return '<div class="fund-row"><span>' + esc(t.name || t.id) + '（本机记录）</span><span>' + esc(mode) + ' · ' + esc(fmtDateTime(t.createdAt)) + ' · ' + esc((typeof localTaskLabel === 'function' ? localTaskLabel(t) : '') || t.model || t.modelKey || '—') + ' · ' + esc((t.quality || '—').toUpperCase()) + '</span><span>' + esc(statusLabel(t.status)) + '</span><b>' + amount + '</b></div>';
+    }).join('');
+  }
+
+  /* 提交后自动开始队列（A-01）：提交成功的新任务先进队，按顺序逐条跑；
+     当前有任务在跑就等它跑完（onTaskChanged 收到 done/failed 再触发 drain），
+     不会因为“已有任务正在生成”就把后提交的任务永远晾在 waiting 里 */
+  var autoQueue = [];
+  var autoDrai
