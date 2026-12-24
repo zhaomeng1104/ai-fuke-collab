@@ -1,4 +1,13 @@
-y 会按模型校验时长/素材/分辨率映射，不合格直接拦截）
+fp of refPathsDirect) {
+          if (isCancelled && isCancelled()) throw new Error('已取消');
+          imageUrls.push(await zzai.uploadFile(base, key, fp));
+        }
+      }
+    } catch (e) {
+      jobState.markNotSubmitted(task, 'direct', e, saveStrict);
+      throw e;
+    }
+    // ② 提交（buildVideoBody 会按模型校验时长/素材/分辨率映射，不合格直接拦截）
     report(15, '提交生成', `正在向 zzai 提交（${task.model} · ${task.sourceDuration} 秒 · ${task.quality}）…`);
     let sub;
     try {
@@ -430,6 +439,7 @@ ipcMain.handle('submit-reverse', async (_e, payload) => {
     .filter(function (p) { return typeof p === 'string' && !!p; }).slice(0, 9);
   kd.prodImgs = prodImgs;
   kd.prodImg = prodImgs[0] || null;
+  kd.videoPath = v.path; kd.videoName = v.name || ''; /* 历史回填恢复源视频 */
   /* F-03-NORM-END */
   /* 提交前费用闸门：按时长估算 ASR（约 ¥0.10/分钟，长视频随分钟涨）
      + 整视频视觉上限，明示预计上限；超限且未确认
@@ -450,7 +460,7 @@ ipcMain.handle('submit-reverse', async (_e, payload) => {
   }
   const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const task = {
-    id, name: '视频反推 · ' + v.name, sourceName: v.name, sourceDuration: v.duration || 0,
+    id, name: '视频反推 · ' + v.name, sourceName: v.name, sourceDuration: v.duration || 0, sourceSizeMB: revSize ? revSize / 1024 / 1024 : null,
     mode: 'short', kind: 'rev', kindData: kd,
     model: models.getModel(payload.modelKey).name, modelKey: models.getModel(payload.modelKey).key,
     segments: null, segLines: [],
@@ -630,6 +640,9 @@ ipcMain.handle('start-task', (_e, id) => {
     return { ok: false, error: t.stage === '对账拉取' ? '正在凭任务号对账拉取成片，不重复启动' : '这条任务已在生成中，不重复启动' };
   }
   if (t.status === 'done') return { ok: false, error: '这条任务已完成；要再生成一条请复制任务，避免重复扣费' };
+  /* 执行前复检：旧版已创建 revRegen 任务/来源删除损坏，开始前拦下不进付费流水线 */
+  const startGuard = revguard.guardRevStart(store.tasks, t, models.getModel(t.modelKey), (pp) => fs.existsSync(pp));
+  if (!startGuard.ok) return { ok: false, error: startGuard.error, code: startGuard.code };
   // 冲突预检同步做完，启动后立即返回（所有线路统一）：进度/结果走
   // task:progress/task:changed 推送，渲染层不再 await 整条生成/对账，
   // 点「拉取成片」不会把界面拖到未响应。
@@ -688,6 +701,12 @@ async function runTaskById(id) {
   if (t.kind === 'enh') { await runEnhanceQueue(); return { ok: true }; }
   if (t.status === 'running') return { ok: false, error: '这条任务已在生成中，不重复启动' };
   if (t.status === 'done') return { ok: false, error: '这条任务已完成；要再生成一条请复制任务，避免重复扣费' };
+  const runGuard = revguard.guardRevStart(store.tasks, t, models.getModel(t.modelKey), (pp) => fs.existsSync(pp));
+  if (!runGuard.ok) {
+    t.status = 'failed'; t.failReason = runGuard.error; t.stageNote = runGuard.error;
+    store.saveTasks(); send('task:changed', publicTask(t));
+    return { ok: false, error: runGuard.error, code: runGuard.code };
+  }
   const isCangyuan = models.isExternalModel(models.resolveModelKey(t)) || t.kind === 'swap';
   if (runningTasks.has(id)) return { ok: false, error: '这条任务已在生成中' };
   if (runningTasks.size >= taskConcurrencyLimit()) { enqueueTask(id); return { ok: true, queued: true }; }
