@@ -1,0 +1,383 @@
+dding:16px 8px"><b>暂无任务</b>左侧上传原视频和人物图片后点「提交任务」。</div></div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 视频去水印（2026-12-14 同步原站新页） ============ -->
+<section class="panel hidden" id="wmPanel" aria-labelledby="wmTitle">
+<div class="panel-h"><div><h2 id="wmTitle">AI 视频全自动无痕去水印<span class="badge b-run" style="margin-left:8px;vertical-align:2px">AI驱动</span></h2><p>一键智能消除台标、Logo 与角标水印，严格保留原画质与原比例</p></div></div>
+<div class="panel-b">
+<div class="r11-grid">
+<div>
+<div style="margin-bottom:14px">
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<input class="input" id="wmLinkInput" placeholder="粘贴抖音视频链接或分享口令" aria-label="粘贴抖音视频链接或分享口令" style="flex:1;min-width:200px">
+<button class="btn blue" type="button" id="wmParseBtn" style="min-height:42px">解析</button>
+</div>
+<div class="chips" id="wmLinkChip"></div>
+</div>
+<p class="sect-t" style="margin-top:0;padding-top:0;border-top:0">原视频</p>
+<label class="drop" id="wmVidDrop" tabindex="0" role="button"><span class="drop-title">点击或拖拽上传视频</span><br><span class="drop-sub">支持 MP4 / MOV / WEBM 格式 · 最大 255MB · 时长 3-3600 秒 · 最多 1 个文件</span></label>
+<div id="wmVidInfo"></div>
+<div class="up-err" id="wmVidErr"></div>
+<p class="sect-t">输出规格</p>
+<div class="fee-box" style="background:var(--surface2);border-color:var(--line)"><div class="fee-row"><span>计费标准</span><b>原站 15算力/秒；本机免费实现 ¥0.00</b></div><div class="fee-row"><span>比例</span><b>严格保留原视频比例</b></div><div class="fee-row"><span>画质</span><b>按原尺寸重新编码</b></div></div>
+<div class="fee-box"><div class="fee-row"><span>费用</span><b>¥0.00（本机处理）</b></div><div class="fee-note">用本机逐帧检测 + 周边像素补画真正去掉文字/角标，不是模糊遮盖、也不是裁掉画面；复杂纹理、手指边缘可能轻微涂抹或闪烁，移动/复杂水印可能去不干净，不保证无痕。</div></div>
+<button class="btn blue big" type="button" id="wmSubmitBtn" disabled>一键去水印</button>
+<p class="cloud-note">提交后直接在本机处理，任务出现在右侧列表和「视频管理」里；成片保存到你选的文件夹。</p>
+</div>
+<div class="r11-side">
+<div class="r11-card demo-card" data-demo="wm"><h3>演示视频</h3><div class="demo-grid"><div><p class="demo-lab">原视频</p><video class="demo-vid" src="assets/demo/wm-before.mp4" poster="assets/demo/wm-before.jpg" controls muted loop playsinline preload="metadata" aria-label="演示：原视频"></video></div><div><p class="demo-lab">处理后</p><video class="demo-vid" src="assets/demo/wm-after.mp4" poster="assets/demo/wm-after.jpg" controls muted loop playsinline preload="metadata" aria-label="演示：去水印后"></video></div></div><button class="btn small demo-sync" type="button">▶ 两格同步播放</button><p class="demo-note">演示对照：左为原视频，右为去水印后。默认静音，点视频控制栏可开声音、暂停、全屏。</p></div>
+<div class="r11-card"><h3>我的去水印任务</h3><div id="wmTaskList" style="margin-top:11px"></div><p class="wall-end task-list-end">—— 到底啦 ——</p><div class="empty" id="wmTaskEmpty" style="padding:16px 8px"><b>暂无任务</b>左侧上传视频后点「一键去水印」。</div></div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 视频去字幕（2026-12-14 同步原站新页） ============ -->
+<section class="panel hidden" id="subPanel" aria-labelledby="subTitle">
+<div class="panel-h"><div><h2 id="subTitle">AI 视频全自动无痕去字幕<span class="badge b-run" style="margin-left:8px;vertical-align:2px">AI驱动</span></h2><p>一键智能消除内嵌字幕、花字与字幕底框，严格保留原画质与原比例</p></div></div>
+<div class="panel-b">
+<div class="r11-grid">
+<div>
+<div style="margin-bottom:14px">
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<input class="input" id="subLinkInput" placeholder="粘贴抖音视频链接或分享口令" aria-label="粘贴抖音视频链接或分享口令" style="flex:1;min-width:200px">
+<button class="btn blue" type="button" id="subParseBtn" style="min-height:42px">解析</button>
+</div>
+<div class="chips" id="subLinkChip"></div>
+</div>
+<p class="sect-t" style="margin-top:0;padding-top:0;border-top:0">原视频</p>
+<label class="drop" id="subVidDrop" tabindex="0" role="button"><span class="drop-title">点击或拖拽上传视频</span><br><span class="drop-sub">支持 MP4 / MOV / WEBM 格式 · 最大 255MB · 时长 3-3600 秒 · 最多 1 个文件</span></label>
+<div id="subVidInfo"></div>
+<div class="up-err" id="subVidErr"></div>
+<p class="sect-t">输出规格</p>
+<div class="fee-box" style="background:var(--surface2);border-color:var(--line)"><div class="fee-row"><span>计费标准</span><b>原站 15算力/秒；本机免费实现 ¥0.00</b></div><div class="fee-row"><span>比例</span><b>严格保留原视频比例</b></div><div class="fee-row"><span>画质</span><b>按原尺寸重新编码</b></div></div>
+<div class="fee-box"><div class="fee-row"><span>费用</span><b>¥0.00（本机处理）</b></div><div class="fee-note">用本机逐帧检测 + 周边像素补画真正去掉内嵌字幕、花字与字幕底框，不是模糊遮盖、也不是裁掉画面；复杂纹理、手指边缘可能轻微涂抹或闪烁，本机补画不保证无痕。</div></div>
+<button class="btn blue big" type="button" id="subSubmitBtn" disabled>一键去字幕</button>
+<p class="cloud-note">提交后直接在本机处理，任务出现在右侧列表和「视频管理」里；成片保存到你选的文件夹。</p>
+</div>
+<div class="r11-side">
+<div class="r11-card demo-card" data-demo="sub"><h3>演示视频</h3><div class="demo-grid"><div><p class="demo-lab">原视频</p><video class="demo-vid" src="assets/demo/sub-before.mp4" poster="assets/demo/sub-before.jpg" controls muted loop playsinline preload="metadata" aria-label="演示：原视频"></video></div><div><p class="demo-lab">处理后</p><video class="demo-vid" src="assets/demo/sub-after.mp4" poster="assets/demo/sub-after.jpg" controls muted loop playsinline preload="metadata" aria-label="演示：去字幕后"></video></div></div><button class="btn small demo-sync" type="button">▶ 两格同步播放</button><p class="demo-note">演示对照：左为原视频，右为去字幕后。默认静音，点视频控制栏可开声音、暂停、全屏。</p></div>
+<div class="r11-card"><h3>我的去字幕任务</h3><div id="subTaskList" style="margin-top:11px"></div><p class="wall-end task-list-end">—— 到底啦 ——</p><div class="empty" id="subTaskEmpty" style="padding:16px 8px"><b>暂无任务</b>左侧上传视频后点「一键去字幕」。</div></div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- ============ 发布模板 ============ -->
+<section class="panel hidden" id="pubtplPanel" aria-labelledby="pubtplTitle">
+<div class="panel-h"><div><h2 id="pubtplTitle">发布模板</h2><p>把你跑通的一条带货视频发布成模板：名称、类目、时长、镜头结构、封面图全部必填（无标题/标签字段，不用填），发布后会出现在「模板生视频」列表里，也能在「模板管理 · 我的出售」里删掉。本机本地记录，不冒充云端上架/出售。</p></div><span class="badge b-wait" id="pubtplBadge">未发布</span></div>
+<div class="panel-b">
+<div class="grid2">
+<div class="field"><label for="pubName">模板名称 <span style="color:var(--red)">*</span></label><input class="input" id="pubName" placeholder="例如：洗衣液去污演示"></div>
+<div class="field"><label for="pubCat">适用类目 <span style="color:var(--red)">*</span></label><select class="input" id="pubCat"><option>通用</option><option>服饰鞋包</option><option>美妆个护</option><option>食品饮料</option><option>家居日用</option><option>数码家电</option><option>母婴玩具</option><option>运动户外</option><option>汽车用品</option><option>珠宝配饰</option><option>宠物用品</option><option>健康保健</option><option>办公文具</option><option>农产品</option><option>工业品</option><option>虚拟服务</option><option>本地生活</option><option>教育培训</option><option>其他</option></select></div>
+<div class="field"><label for="pubDur">视频时长（秒） <span style="color:var(--red)">*</span></label><input class="input" id="pubDur" type="number" min="5" max="30" step="1" value="15"></div>
+<div class="field"><label for="pubStruct">镜头结构 <span style="color:var(--red)">*</span></label><input class="input" id="pubStruct" placeholder="例如：痛点开场 → 产品演示 → 效果对比 → 价格引导"></div>
+</div>
+<div class="field"><label id="pubCover" tabindex="0" role="button">封面图（竖版，像视频截图的一帧）<span style="color:var(--red)"> *</span></label>
+<label class="drop" for="pubCover"><span class="drop-title">点击上传封面图</span><br><span class="drop-sub">显示在模板生视频列表上 · JPG / PNG</span></label>
+<div class="chips" id="pubCoverChip"></div></div>
+<button class="btn blue big" type="button" id="pubSubmitBtn">发布模板</button>
+<p class="cloud-note">发布后模板进入本机的模板墙和模板列表，随客户端保存在本机（本地记录，不上云、不冒充已出售）。</p>
+</div>
+</section>
+
+<!-- ============ 模板管理 ============ -->
+<section class="panel hidden" id="tplmgrPanel" aria-labelledby="tplmgrTitle">
+<div class="panel-h"><div><h2 id="tplmgrTitle">模板管理</h2><p>三页签：我的出售（本机发布的模板，本地记录、不冒充云端出售）/ 解锁（内置模板）/ 收藏（本机收藏）。点「去使用」直接进模板生视频；自己发布的模板可以删除，内置模板不能删。</p></div><span class="badge b-run" id="tplmgrCount">模板 0 个</span></div>
+<div class="panel-b"><div class="seg" id="tplMgrTabs" role="tablist" aria-label="模板管理页签" style="margin-bottom:10px"><button type="button" data-tplmgr-tab="sell" class="active">我的出售</button><button type="button" data-tplmgr-tab="unlock">解锁</button><button type="button" data-tplmgr-tab="fav">收藏</button></div><div id="tplMgrList"></div></div>
+</section>
+
+<!-- ============ 资金明细 ============ -->
+<section class="panel hidden" id="fundsPanel" aria-labelledby="fundsTitle">
+<div class="panel-h"><div><h2 id="fundsTitle">资金明细</h2><p>本工具不经手资金：生成费用分别从你的 zzai / 沧元 / 漫小白账户余额里扣（超级编导编导费约 ¥0.01/次（按 token 实扣、以账单为准）走 zzai、出片按所选模型走对应平台），充值、扣费和退款的权威明细在各平台后台；画质提升/去水印/去字幕为本机 ¥0.00。下面只列本机任务和费用口径，方便对账。</p></div></div>
+<div class="panel-b">
+<div class="sub-box" style="margin-bottom:12px"><h3>平台总余额</h3><p class="d" id="fundsBalances">顶栏 z / 沧 / 漫 三格即三家平台总余额，点刷新按钮重读；没填系统访问令牌+用户ID的家显示“填令牌”，生成 key 读不到总余额。</p><button class="btn small blue" type="button" id="fundsAccountBtn" style="margin-top:8px">打开配置填账户令牌</button></div>
+<p style="font-size:12.5px;color:var(--muted)">以下为本机本地记录（任务/模式时间模型/状态/金额四列），不冒充平台账单；权威扣费/退款以各平台后台为准。</p><div class="fund-row fund-head"><span>任务</span><span>模式 · 时间 · 模型 · 分辨率</span><span>状态</span><b>金额</b></div><div id="fundsList"></div>
+<div class="empty" id="fundsEmpty" style="padding:16px 8px"><b>还没有提交过任务</b>在视频生成 / 模板生视频 / 视频复刻里提交任务后，这里会按提交时间列出来。</div>
+<p class="cloud-note">失败是否退费以对应平台后台记录为准；模板/框架拆解重写约 ¥0.20/次（缓存命中 ¥0.00，已计入提交前预计费用），商品页本机拼装 ¥0.00。金额以提交前显示和各平台后台记录为准。</p>
+</div>
+</section>
+
+<!-- ============ 兑换算力 ============ -->
+<section class="panel hidden" id="powerPanel" aria-labelledby="powerTitle">
+<div class="panel-h"><div><h2 id="powerTitle">兑换算力</h2><p>兑换口径明示：原站 1余额 = 100算力；本工具不经手兑换、这里没有算力可兑换、也不卖点卡：zzai、沧元、漫小白各用你自己的分组 key，生成费按各平台实际线路价直接扣对应账户余额，没有中间加价。充值去各平台后台充，充多少用多少。</p></div></div>
+<div class="panel-b">
+<div class="sub-box" style="margin-bottom:12px">
+<h3>余额和充值在各平台</h3>
+<p class="d" style="margin-bottom:10px">提交前客户端按所选线路报实价：沧元/漫小白主力线按固定段价或秒价（如沧元 omni ¥1.00/15秒段（参考15秒一段，提交参数duration=10）、Muse Video 2.0 ¥0.06/秒、30 秒 ¥1.80、漫小白 Mini ¥1.44/15秒、Kling 模板 ¥0.08/11秒段），zzai 线路用预估接口返回价。超级编导写脚本约 ¥0.01（按 token 实扣）。失败是否退费以对应平台后台账单为准。</p>
+<span style="display:inline-flex;gap:8px;flex-wrap:wrap"><a class="btn blue" href="https://www.zzai.app/?s=Bcab" target="_blank" rel="noopener" style="min-height:44px;padding:10px 18px">打开 zzai.app 看余额 / 充值</a><a class="btn blue" href="https://ai.cangyuansuanli.cn" target="_blank" rel="noopener" style="min-height:44px;padding:10px 18px">打开沧元看余额 / 充值</a><a class="btn blue" href="https://api.manxiaobai.online" target="_blank" rel="noopener" style="min-height:44px;padding:10px 18px">打开漫小白看余额 / 充值</a></span>
+</div>
+<div class="sub-box">
+<h3>省钱打法</h3>
+<p class="d">先用 480P/720P 低清生成，再去「画质提升」在本机免费提到 1080P（本地 AI 超分需独显，或快速放大，¥0.00），比直接生成 1080P 便宜。便宜线路高峰容易排队或失败，赶时间选贵一点的线路；每条线路的实价在提交按钮上，确认后再点。</p>
+</div>
+</div>
+</section>
+
+<!-- ============ 视频管理（照原站 history 页） ============ -->
+<section class="panel hidden" id="vmPanel" aria-labelledby="vmTitle">
+<div class="panel-h"><div><h2 id="vmTitle">视频管理</h2><p>📢 提示：成片只保存在本机你选的文件夹（本地保留、不云端保存），请及时备份；删任务只删本机记录，不删已保存到输出文件夹的成片。仅已完成/失败可删，批量最多20条，悬停400ms播放。所有功能提交的任务都汇总在这里。</p></div>
+<span style="display:inline-flex;gap:8px;flex-wrap:wrap;flex:none;align-items:center">
+<label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer"><input type="checkbox" id="vmSelectAll" style="width:17px;height:17px;accent-color:var(--blue)"> <span id="vmSelCount">全选可选 (0/0)</span></label>
+<button class="btn vm-batch-dl" type="button" id="vmBatchDlBtn">批量下载</button>
+<button class="btn vm-batch-del" type="button" id="vmBatchDelBtn">批量删除</button>
+</span></div>
+<div class="panel-b">
+<div class="vm-bar"><input id="vmSearch" placeholder="搜索任务名/原视频/模型" style="padding:7px 10px;border:1px solid var(--border,#ddd);border-radius:8px;min-width:200px"> <select id="vmKindFilter"><option value="">全部类型</option><option value="r11">1:1复刻</option><option value="frame">框架复刻</option><option value="tpl">模板</option><option value="prod">商品</option><option value="gen">视频生成</option><option value="swap">角色替换</option><option value="wm">去水印</option><option value="sub">去字幕</option><option value="enh">画质提升</option><option value="rev">视频反推</option></select> <select id="vmStatusFilter"><option value="">全部状态</option><option value="waiting">等待中</option><option value="running">生成中</option><option value="done">已完成</option><option value="failed">失败</option></select></div>
+<div class="vm-grid" id="vmGrid"></div>
+<div class="empty" id="vmEmpty" style="padding:22px 10px"><b>暂无视频生成数据</b>当前账号暂无任何生成记录哦，快去创作吧~</div>
+<p class="wall-end">—— 到底啦，没有更多了 ——</p>
+</div>
+</section>
+
+<dialog id="tplDialog" class="tpl-dialog" aria-labelledby="tdTitle">
+<div class="tdm">
+<button type="button" class="tdm-back" id="tdCloseBtn" aria-label="返回"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+<button type="button" class="tdm-fav" id="tdFavBtn"><span id="tdFavStar">☆</span><span id="tdFavText">加入收藏</span></button>
+<div class="tdm-main">
+<div class="tdm-params">
+<div class="tdm-param"><span>适用类目</span><b id="tdCatVal"></b></div>
+<div class="tdm-param"><span>画面比例</span><b>9:16</b></div>
+<div class="tdm-param"><span>视频时长</span><b id="tdDurVal"></b></div>
+<div class="tdm-param"><span>产品图</span><div class="tdm-prod-imgs" id="tdProdImgs"></div></div>
+</div>
+<div class="tdm-center">
+<div class="tdm-player" id="tdPlayer">
+<img id="tdCover" alt="模板演示封面">
+<video id="tdVideo" playsinline loop preload="auto"></video>
+<span class="tdm-cat"><span class="c1" id="tdCatTag"></span><span class="c2">带货</span></span>
+<div class="tdm-buffer" id="tdBuffer"><span class="tdm-spin"></span><span>正在缓冲…</span></div>
+<button type="button" class="tdm-play" id="tdPlayBtn" aria-label="播放演示"><i id="tdPlayIcon">▶</i></button>
+<div class="tdm-controls" id="tdControls">
+<button type="button" class="tdm-cbtn" id="tdCtlPlay" aria-label="暂停"><i id="tdCtlPlayIcon">❚❚</i></button>
+<span class="tdm-time" id="tdTimeText">0:00 / 0:15</span>
+<button type="button" class="tdm-cbtn" id="tdCtlVol" aria-label="静音">🔊</button>
+<button type="button" class="tdm-cbtn" id="tdCtlFs" aria-label="全屏">⛶</button>
+<button type="button" class="tdm-cbtn" id="tdCtlMore" aria-label="更多">⋮</button>
+</div>
+<div class="tdm-progress" id="tdProgress"><i id="tdProgressFill"></i></div>
+<div class="tdm-menu hidden" id="tdMoreMenu">
+<button type="button" id="tdLoopToggle">循环播放：开</button>
+<button type="button" id="tdDlDemo">下载演示视频</button>
+</div>
+</div>
+<p class="tdm-note">演示视频缓冲好后自动播放（有声音）；点画面暂停 / 继续，底部控制栏可调声音、全屏，放完自动循环重播。创作参数在右侧填，提交后在本机生成，成片进「视频管理」。</p>
+</div>
+<div class="tdm-form">
+<div class="tdm-form-h"><b>✦ 爆款复刻</b><span>保持原视频框架不变<br>智能改写并深度适配您的产品/市场/表达设定</span></div>
+<div class="tdm-form-b">
+<h3 class="tdm-tplname" id="tdTitle">模板</h3>
+<details><summary style="cursor:pointer;font-weight:700">模板提示词全文</summary><div class="td-struct-note" id="tdStructNote"></div></details>
+<div class="field">
+<label>产品素材 <span style="color:#ff7b72">*</span> <span style="color:#8b95a5;font-weight:400;font-size:12px" id="tdMatNote">(9图 0视 0音)</span> <span style="color:#ff7b72;font-weight:700;font-size:12px" id="tdFaceNote">(支持人脸)</span></label>
+<div class="td-mat-row">
+<div class="td-mat-thumbs" id="tdProdMediaChips"></div>
+<label class="td-plus" id="tdProdMedia" tabindex="0" role="button" title="上传产品素材（图）">+</label>
+</div>
+<div class="dur-line" id="tdImgNote">产品图建议 3–5 张：1 张模型看不懂外观，太多会理解混乱</div>
+</div>
+<div class="field">
+<label for="tdProdName">商品名称 (尽量堆叠关键词) <span style="color:#ff7b72">*</span></label>
+<input class="input" id="tdProdName" placeholder="例如：车载香薰挂件 持久留香 除异味 车内摆件">
+</div>
+<div class="grid2">
+<div class="field"><label for="tdCountry">目标国家 <span style="color:#ff7b72">*</span></label><select class="input" id="tdCountry"></select></div>
+<div class="field"><label for="tdLang">视频语言 <span style="color:#ff7b72">*</span></label><select class="input" id="tdLang"></select></div>
+</div>
+<div class="grid2">
+<div class="field"><label>时长 (随模板) <span style="color:#ff7b72">*</span></label><div class="swap-target" id="tdDurFollow">跟随模板</div></div>
+<div class="field"><label for="tdTargetDur">目标时长（外部模板线自动分段拼接）</label><select class="input" id="tdTargetDur"><option value="0" selected>跟随模板</option><option value="11">11 秒</option><option value="15">15 秒</option><option value="22">22 秒</option><option value="30">30 秒</option><option value="33">33 秒</option><option value="45">45 秒</option><option value="60">60 秒</option></select></div>
+<div class="field"><label>生成模型 <span style="color:#ff7b72">*</span></label>
+<button type="button" class="line-field model-field" data-model-field="wall" id="wallModelField"></button>
+<div class="port-line" id="wallPortLine"></div></div>
+</div>
+<div class="tdm-row3">
+<div class="field"><label>画面比例 <span style="color:#ff7b72">*</span></label><div class="seg" id="tdRatioSeg"><button type="button" data-td-ratio="9:16" class="active">9:16</button><button type="button" data-td-ratio="16:9">16:9</button></div></div>
+<div class="field"><label for="tdResSel">分辨率 <span style="color:#ff7b72">*</span></label><select class="input" id="tdResSel"><option>480P</option><option selected>720P</option><option>768P</option><option>1080P</option></select><small id="wallResNote"></small></div>
+<div class="field"><label for="tdCount">数量 <span style="color:#ff7b72">*</span></label><input class="input" id="tdCount" type="number" min="1" max="50" step="1" value="1"></div>
+</div>
+<div class="field">
+<label for="tdDesc">产品描述 <span style="color:#8b95a5;font-weight:400">(选填)</span></label>
+<textarea class="input" id="tdDesc" style="min-height:58px" placeholder="例如：价格，卖点，优惠，其他自定义...&#10;若未填，AI将自动分析描述信息并融入口播和展示"></textarea>
+</div>
+<div class="grid2">
+<div class="field" id="tdPersonField"><label id="tdPersonImg" tabindex="0" role="button">人物设定图 <span style="color:#8b95a5;font-weight:400">(选填)</span></label>
+<label class="drop" for="tdPersonImg"><span class="drop-title">点击上传人物设定图</span><br><span class="drop-sub">出镜人物按这张图来</span></label>
+<div class="chips" id="tdPersonImgChip"></div></div>
+<div class="field"><label id="tdSceneImg" tabindex="0" role="button">场景设定图 <span style="color:#8b95a5;font-weight:400">(选填)</span></label>
+<label class="drop" for="tdSceneImg"><span class="drop-title">点击上传场景设定图</span><br><span class="drop-sub">视频场景按这张图来</span></label>
+<div class="chips" id="tdSceneImgChip"></div></div>
+</div>
+<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:10px 0"><input type="checkbox" id="tdBurnSubtitle"> 后期烧字幕（生成画面不烧字幕，成片后按产品描述台词烧底部字幕）</label>
+<div class="tdm-fee" id="tdFeeBox"></div>
+<button type="button" class="td-start" id="tdStartBtn">提交复刻</button>
+<p style="font-size:12px;color:#8b95a5;margin:9px 0 0;line-height:1.55">点「提交复刻」后任务在本机生成，参数完整保存（模板、产品素材、商品名、国家/语言、模型、比例、分辨率、数量），成片进「视频管理」。</p>
+</div>
+</div>
+</div>
+</div>
+</dialog>
+
+<dialog id="sdFixDialog" class="ckb-dialog" aria-labelledby="sdFixDlgTitle" style="max-width:460px">
+<div class="modal-b">
+<div style="display:flex;align-items:center;gap:8px">
+<h3 style="margin:0" id="sdFixDlgTitle">固定人物 / 场景怎么用</h3>
+<button class="btn small" type="button" id="sdFixDlgCloseBtn" style="margin-left:auto;min-height:32px" aria-label="关闭">✕</button>
+</div>
+<p style="margin:11px 0 0;font-size:13.5px;line-height:1.75;color:var(--text)">上传<b>固定人物</b>图后，生成时出镜人物会按这张图的人物形象来，适合想让同一位主播或老板反复出镜的推广视频；上传<b>固定场景</b>图后，视频场景会按这张图的环境来，适合固定在自家工厂车间、门店里拍。</p>
+<p style="margin:8px 0 0;font-size:13.5px;line-height:1.75;color:var(--text)">不传也可以，人物和场景会按大白话描述和所选国家自动匹配。人物图、场景图各传 1 张，建议用清晰的正面人物照和环境全景图。</p>
+<button class="btn blue ckb-confirm" type="button" id="sdFixDlgOkBtn" style="margin-top:14px">知道了</button>
+</div>
+</dialog>
+
+
+
+
+
+<dialog id="modelDialog" class="ckb-dialog" aria-labelledby="modelDlgTitle" style="max-width:560px">
+<div class="modal-b">
+<div style="display:flex;align-items:center;gap:8px">
+<h3 style="margin:0" id="modelDlgTitle">选择生成模型</h3>
+<button class="btn small" type="button" id="modelDlgCloseBtn" style="margin-left:auto;min-height:32px">✕</button>
+</div>
+<p style="margin:6px 0 0;font-size:12.5px;color:var(--muted)">选模型是最关键的一步：它决定平台/分组、价格、能做多长、支不支持人脸和参考素材上限。点一张卡片选中，再点「确认选择」。</p>
+<div class="ckb-pick-list" id="modelPickGrid"></div>
+<div class="port-box" id="modelPortBox"></div>
+<div class="dlg-foot"><button class="btn blue" type="button" id="modelConfirmBtn">确认选择</button></div>
+</div>
+</dialog>
+
+<p class="foot">AI 批量复刻 · zzai / 沧元 / 漫小白分组 key 分别保存 · 真实生成在本机按所选线路调用</p>
+</main>
+</div><!-- /.shell -->
+
+<dialog id="prodRecipeDialog" class="ckb-dialog prod-dialog" aria-labelledby="prodRecipeDlgTitle">
+<div class="modal-b">
+<div style="display:flex;align-items:center;gap:8px"><h3 style="margin:0" id="prodRecipeDlgTitle">全部爆款组合配方</h3><button class="btn small" type="button" id="prodRecipeDlgCloseBtn" style="margin-left:auto;min-height:32px" aria-label="关闭">✕</button></div>
+<p style="margin:6px 0 0;font-size:12.5px;color:var(--muted)">点击任意配方即可一键套用结构组合</p>
+<div class="prod-recipe-grid" id="prodRecipeGrid"></div>
+<p style="margin:14px 0 0;font-size:12.5px;color:var(--muted);text-align:center">共 9 套配方，点击即可套用</p>
+</div>
+</dialog>
+<dialog id="prodStructDialog" class="ckb-dialog prod-dialog" aria-labelledby="prodStructDlgTitle">
+<div class="modal-b">
+<div style="display:flex;align-items:center;gap:8px"><h3 style="margin:0" id="prodStructDlgTitle">自由添加 / 搭配结构</h3><button class="btn small" type="button" id="prodStructDlgCloseBtn" style="margin-left:auto;min-height:32px" aria-label="关闭">✕</button></div>
+<p style="margin:6px 0 0;font-size:12.5px;color:var(--muted)">点击添加结构，可重复添加（×N），右侧可删除</p>
+<div class="prod-struct-layout">
+<div class="prod-struct-grid" id="prodStructGrid"></div>
+<div class="prod-struct-side"><h4 id="prodDraftTitle">已选结构（0/12）</h4><div id="prodStructSelList"></div><div id="prodDraftHint" style="font-size:12px;color:var(--red);font-weight:700;margin-top:8px"></div></div>
+</div>
+<button class="btn blue ckb-confirm" type="button" id="prodStructConfirmBtn" style="margin-top:14px">确认搭配（0个结构）</button>
+</div>
+</dialog>
+<dialog id="detailDialog">
+<div class="modal-b">
+<h3 style="margin:0 0 8px" id="detailTitle">任务详情</h3>
+<div id="detailBody" style="font-size:14px;white-space:pre-wrap;word-break:break-word"></div>
+<div style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn" id="closeDialogBtn" type="button">关闭</button></div>
+</div>
+</dialog>
+
+<dialog id="zzaiLoginDialog" aria-labelledby="zzaiLoginTitle" style="max-width:640px">
+<div class="modal-b">
+<div style="display:flex;align-items:center;gap:8px">
+<h3 style="margin:0" id="zzaiLoginTitle">配置 API Key（zzai / 沧元 / 漫小白）</h3>
+<button class="btn small" type="button" id="zzaiLoginCloseBtn" style="margin-left:auto;min-height:32px" aria-label="关闭">✕</button>
+</div>
+<p style="margin:6px 0 14px;font-size:13px;color:var(--muted);line-height:1.6">zzai、沧元、漫小白的生成 key 分开保存；沧元和漫小白又按分组分开（一把 key 只能选一个分组）。顶栏总余额另用本页下方“平台总余额（账户令牌）”区的系统访问令牌+用户ID读取。key 和令牌都只保存在本机设置里，下次打开不用再填；不要把它们发到聊天或截图里。</p>
+
+<div class="login-step">
+<h4>第一步 · 去 zzai 登录 / 注册</h4>
+<p>打开 zzai 官网注册账号并登录，顺手充值（先充 <b>10–20 元</b> 练手即可）。zzai 这把只管 zzai 模型和超级编导写脚本；沧元/漫小白模型走下面四把分组 key，各扣各的账户。生成 key 只管生成、读不到平台总余额；顶栏 z/沧/漫三格的总余额要在本页下方“平台总余额”区另填系统访问令牌+用户ID。</p>
+<a class="btn blue" href="https://www.zzai.app/?s=Bcab" target="_blank" rel="noopener" style="min-height:44px;padding:10px 18px">去 zzai 登录 / 注册</a>
+<p style="margin:8px 0 0;font-size:12.5px;color:var(--muted);line-height:1.55">去网站登录是另外一回事：网站账号只用来在网站上看余额 / 充值，客户端生成只用 API Key，不用在网站上保持登录。网站密码忘了，点网站上的“忘记密码？”或用 Google 登录。</p>
+</div>
+
+<div class="login-step">
+<h4>第二步 · 粘贴 API Key，保存并验证</h4>
+<p>登录后在 zzai 后台「API 密钥」里创建一串 <b>sk-</b> 开头的 key。<b style="color:var(--red)">key 只显示一次，创建出来立刻复制保存好</b>，关掉就看不到了，丢了只能重新创建。</p>
+<div id="zzaiLoggedOutBox">
+<label for="zzaiKeyInput" style="font-size:13px;font-weight:700;display:block;margin-bottom:6px">API Key</label>
+<input class="input" id="zzaiKeyInput" type="password" autocomplete="off" placeholder="sk- 开头的完整 key">
+<div id="zzaiVerifyMsg"></div>
+<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center">
+<button class="btn blue" type="button" id="zzaiVerifyBtn" style="min-height:44px;padding:10px 22px">保存并验证</button>
+<button class="btn small" type="button" id="zzaiShowKeyBtn">显示 key</button>
+</div>
+</div>
+<div id="zzaiLoggedInBox" class="hidden">
+<p style="margin-bottom:6px">当前 key：<strong class="key-mask" id="zzaiKeyMasked"></strong></p>
+<p style="margin-bottom:10px">zzai 平台总余额：<strong id="zzaiBalanceText" style="color:var(--text)">未填令牌</strong> <span id="zzaiBalanceNote"></span></p>
+<p id="zzaiBalanceLinkRow" class="hidden" style="margin:-2px 0 10px"><a class="btn small blue" href="https://www.zzai.app/?s=Bcab" target="_blank" rel="noopener" style="min-height:32px">去 zzai 后台生成系统访问令牌</a></p>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+<button class="btn small" type="button" id="zzaiRefreshBalBtn">刷新总余额</button>
+<button class="btn small" type="button" id="zzaiChangeKeyBtn">更换 key</button>
+<button class="btn small danger" type="button" id="zzaiLogoutBtn">清除 API Key</button>
+</div>
+</div>
+</div>
+<div class="login-step">
+<h4>沧元算力 · 两把分组 key 分别保存</h4>
+<p>传统 VIDEO 分组跑两个主力：omni 复刻、Muse Video 2.0 30秒直出，另有沧元 Mini 补段；智能路由分组只跑旧 HappyWan。两组各建一把令牌，分别粘贴保存。沧元 Muse 旧线已下线，不接入。</p>
+<div class="provider-key-box">
+<h5>沧元 · 传统 VIDEO 分组 <span id="cangyuanVideoKeyState">未配置</span></h5>
+<p>解锁：omni ¥1.00/15秒段（参考15秒一段，提交参数duration=10）、Muse Video 2.0 ¥1.80/30秒直出、沧元 Mini ¥2.90/段。</p>
+<input class="input" id="cangyuanVideoKeyInput" type="password" autocomplete="off" placeholder="sk- 开头的完整 key">
+<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn blue" type="button" id="cangyuanVideoSaveBtn">保存 VIDEO 分组 key</button><button class="btn small danger hidden" type="button" id="cangyuanVideoClearBtn">清除</button></div>
+</div>
+<div class="provider-key-box">
+<h5>沧元 · 智能路由分组 <span id="cangyuanSmartKeyState">未配置</span></h5>
+<p>解锁：旧 HappyWan 线。omni 不在这个分组，填这里调不到 omni。</p>
+<input class="input" id="cangyuanSmartKeyInput" type="password" autocomplete="off" placeholder="sk- 开头的完整 key">
+<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn blue" type="button" id="cangyuanSmartSaveBtn">保存智能路由 key</button><button class="btn small danger hidden" type="button" id="cangyuanSmartClearBtn">清除</button></div>
+</div>
+</div>
+<div class="login-step">
+<h4>漫小白 · 两把分组 key 分别保存</h4>
+<p>一把 key 只能选一个分组：Seedance 分组跑 Mini 补段，视频分组跑 Kling 模板。两组各建一把令牌，分别粘贴保存。</p>
+<div class="provider-key-box">
+<h5>漫小白 · Seedance 分组 <span id="manxiaobaiSeedanceKeyState">未配置</span></h5>
+<p>解锁：Seedance 2.0 Mini 补段 ¥1.44/15秒（720P）。</p>
+<input class="input" id="manxiaobaiSeedanceKeyInput" type="password" autocomplete="off" placeholder="sk- 开头的完整 key">
+<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn blue" type="button" id="manxiaobaiSeedanceSaveBtn">保存 Seedance 分组 key</button><button class="btn small danger hidden" type="button" id="manxiaobaiSeedanceClearBtn">清除</button></div>
+</div>
+<div class="provider-key-box">
+<h5>漫小白 · 视频分组 <span id="manxiaobaiVideoKeyState">未配置</span></h5>
+<p>解锁：Kling 4.0 Flash 模板 ¥0.08/11秒段。</p>
+<input class="input" id="manxiaobaiVideoKeyInput" type="password" autocomplete="off" placeholder="sk- 开头的完整 key">
+<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn blue" type="button" id="manxiaobaiVideoSaveBtn">保存视频分组 key</button><button class="btn small danger hidden" type="button" id="manxiaobaiVideoClearBtn">清除</button></div>
+</div>
+</div>
+<div class="login-step">
+<h4>86318 量子跃迁 · HappyWan 长段线 key</h4>
+<p>解锁：线路六 HappyWan ¥3.25/40秒段（480P，40秒整段直出、换人物换产品）。在 api.86318.cn 后台「API密钥」创建 sk- key 粘贴保存。</p>
+<div class="provider-key-box">
+<h5>86318量子跃迁 <span id="liangzi86318KeyState">未配置</span></h5>
+<p>解锁：HappyWan 40秒长段复刻 ¥3.25/段。</p>
+<input class="input" id="liangzi86318KeyInput" type="password" autocomplete="off" placeholder="sk- 开头的完整 key">
+<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn blue" type="button" id="liangzi86318SaveBtn">保存 86318 key</button><button class="btn small danger hidden" type="button" id="liangzi86318ClearBtn">清除</button></div>
+</div>
+</div>
+<div class="login-step" id="accountAccessSection">
+<h4>平台总余额（账户令牌）</h4>
+<p>顶栏 z/沧/漫、资金页显示的是各平台<b>总余额</b>，只能用系统访问令牌+用户ID读：<b>sk- 开头的生成 key 只管生成，读不到总余额</b>（key 设无限额度时接口根本不返账户金额）。填法：登录对应平台后台 → 个人设置/个人资料 → 生成“系统访问令牌”（有的平台叫访问令牌/系统令牌）复制粘贴；<b>用户ID也在个人资料里看，是纯数字</b>，且要和生成令牌的账号一致。三家各填各的，互不影响。</p>
+<p>令牌只保存在本机设置里，只发给对应平台查总余额，不发给其他平台；不要把令牌发到聊天或截图里。点「保存并验证」会先真查一次总余额，<b>验证成功才保存</b>并立刻显示总余额；失败不保存并报真实原因。清除只清这一家，不影响生成 key。</p>
+<div class="provider-key-box">
+<h5>zzai · 平台总余额 <span id="zzaiAccountState">未配置（未填令牌）</span></h5>
+<p id="zzaiAccountBalance">zzai平台总余额：未填令牌</p>
+<label for="zzaiAccountTokenInput" style="font-size:13px;font-weight:700;display:block;margin-bottom:6px">zzai 系统访问令牌</label>
+<input class="input" id="zzaiAccountTokenInput" type="password" autocomplete="off" placeholder="系统访问令牌（不是 sk- 开头的生成 key）">
+<label for="zzaiAccountUserIdInput" style="font-size:13px;font-weight:700;display:block;margin:10px 0 6px">zzai 用户ID</label>
+<input class="input" id="zzaiAccountUserIdInput" type="text" inputmode="numeric" autocomplete="off" placeholder="用户ID（纯数字，个人资料里看）">
+<div id="zzaiAccountMsg" style="margin-top:8px;font-size:13px"></div>
+<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn blue" type="button" id="zzaiAccountSaveBtn">保存并验证</button><button class="btn small danger hidden" type="button" id="zzaiAccountClearBtn">清除</button></div>
+</div>
+<div class="provider-key-box">
+<h5>沧元 · 平台总余额 <span id="cangyuanAccountState">未配置（未填令牌）</span></h5>
+<p id="cangyuanAccountBalance">沧元平台总余额：未填令牌</p>
+<label for="cangyuanAccountTokenInput" style="font-size:13px;font-weight:700;display:block;margin-bottom:6px">沧元系统访问令牌</label>
+<input class="input" id="cangyuanAccountTokenInput" type="password" autocomplete="off" placeholder="系统访问令牌（不是 sk- 开头的生成 key）">
+<label for="cangyuanAccountUserIdInput" style="font-size:13px;font-weight:700;display:block;margin:10
