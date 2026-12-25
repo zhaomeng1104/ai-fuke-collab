@@ -1,0 +1,14 @@
+{
+  "author": "AI 批量复刻",
+  "dependencies": {},
+  "description": "AI 批量复刻 — MiniMax-H3 短视频复刻桌面客户端（zzai.app 渠道，按短视频复刻 skill 流程，逐段生成 + QC + 装配）",
+  "main": "src/main.js",
+  "name": "ai-fuke",
+  "version": "7.15.37",
+  "scripts": {
+    "test:rev": "node test/v71537-consensus-a.test.js && node test/v71537-rev-history.test.js",
+    "gate": "node tools/release-gate.js",
+    "test:all": "for f in test/*.test.js; do echo \"== $f\"; timeout 25 node \"$f\" || echo \"FAIL $f\"; done",
+    "build:asar": "node tools/build-asar.js"
+  }
+}
