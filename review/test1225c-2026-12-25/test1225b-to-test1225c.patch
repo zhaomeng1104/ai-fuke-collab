@@ -1,0 +1,768 @@
+diff -ruN F:/2026-12-24-22-41-52/test1225b/asar-src/src/main.js F:/2026-12-24-22-41-52/test1225c/asar-src/src/main.js
+--- F:/2026-12-24-22-41-52/test1225b/asar-src/src/main.js	2026-12-25 18:51:00.523091400 +0800
++++ F:/2026-12-24-22-41-52/test1225c/asar-src/src/main.js	2026-12-25 19:50:18.939505300 +0800
+@@ -421,6 +421,7 @@
+     ratio: store.settings.ratio || '9:16',
+     // v7.7：1:1 生成方式（serial 逐段 / parallel 一起），渲染层据此恢复开关
+     r11GenMode: store.settings.r11GenMode === 'parallel' ? 'parallel' : 'serial',
++    segmentGenMode: store.settings.segmentGenMode === 'parallel' ? 'parallel' : 'serial',
+     maskedKey: store.maskedKey(),
+     hasKey: !!store.apiKey,
+     // 沧元 key 状态（只给遮罩与有无，不给完整 key）
+@@ -657,6 +658,11 @@
+   store.saveSettings();
+   return { ok: true, r11GenMode: store.settings.r11GenMode };
+ });
++ipcMain.handle('set-segment-gen-mode', (_e, mode) => {
++  store.settings.segmentGenMode = mode === 'parallel' ? 'parallel' : 'serial';
++  store.saveSettings();
++  return { ok: true, segmentGenMode: store.settings.segmentGenMode };
++});
+ // 沧元算力 key（VIDEO 分组，用户自己填、本地保存）
+ ipcMain.handle('save-cangyuan-key', (_e, key) => {
+   const k = String(key || '').trim();
+@@ -1296,7 +1302,8 @@
+       name: draft.name || (kind === 'tpl' ? '模板生视频' : kind === 'prod' ? '商品生视频' : '视频生成'),
+       sourceName: '',
+       sourceDuration: duration,
+-      mode: 'short',
++      mode: draft.mode === 'long' ? 'long' : 'short',
++      genMode: draft.genMode === 'parallel' ? 'parallel' : 'serial',
+       kind,
+       kindData: directorFeeEst
+         ? { ...(draft.kindData || {}), directorFeeEst }
+@@ -1421,7 +1428,7 @@
+       id,
+       createRequestId: draft.clientRequestId || '',
+       name: draft.name || (kind === 'swap' ? '角色替换' : kind === 'wm' ? '去水印' : '去字幕') + ' · ' + String(v.name || '').replace(/\.[^.]+$/, ''),
+-      sourceName: v.name || '', sourceDuration: duration, mode: 'short', kind, kindData: kd,
++      sourceName: v.name || '', sourceDuration: duration, mode: 'short', genMode: draft.genMode === 'parallel' ? 'parallel' : 'serial', kind, kindData: kd,
+       segments: plan ? plan.segmentSeconds : null, segLines: [],
+       model: kind === 'swap' ? models.getModel(modelKey).name : '本机处理', modelKey,
+       maxCost: null, voice: '', voiceSample: '', script: kd.prompt || '',
+@@ -1958,10 +1965,14 @@
+       }
+     }
+     const allRefPaths = (task.files && task.files.refList) || [];
+-    const refPaths = allRefPaths.slice(0, model.maxImages || 9);
++    /* 尾帧接力预留 1 个参考位（多段时最后一张=上一段尾帧），
++       同一套产品/角色图同顺序每段都带，尾帧只追加在末尾不挤编号。 */
++    const parallelMode = task.genMode === 'parallel' && plan.count > 1;
++    const refCap = Math.max(1, (model.maxImages || 9) - (plan.count > 1 && !parallelMode ? 1 : 0));
++    const refPaths = allRefPaths.slice(0, refCap);
+     if (allRefPaths.length > refPaths.length) {
+       // 超限截断明示，不静默丢图
+-      task.refTruncationNote = '参考图传了 ' + allRefPaths.length + ' 张、' + model.name + '最多带 ' + refPaths.length + ' 张，已截取前 ' + refPaths.length + ' 张，超出 ' + (allRefPaths.length - refPaths.length) + ' 张不带';
++      task.refTruncationNote = '参考图传了 ' + allRefPaths.length + ' 张、' + model.name + '最多带 ' + (model.maxImages || 9) + ' 张' + (plan.count > 1 && !parallelMode ? '（多段预留 1 张给上一段尾帧接力）' : '') + '，已截取前 ' + refPaths.length + ' 张，超出 ' + (allRefPaths.length - refPaths.length) + ' 张不带';
+       report(8, '参考素材超限截断', task.refTruncationNote + '…');
+     }
+     const imageUrls = [];
+@@ -1975,7 +1986,7 @@
+     }
+     let doneSegs = plan.segmentSeconds.filter((_, i) => segFileReady(segPathOf(i))).length;
+     const saveStrict = () => store.saveTasksStrict();
+-    const runSeg = async (i) => {
++    const runSeg = async (i, prevSegPath) => {
+       const segPath = segPathOf(i);
+       if (segFileReady(segPath)) return segPath;
+       await providerModule.acquireSlot(concurrency, isCancelled);
+@@ -2017,12 +2028,29 @@
+            反推 segmentPrompts 原样逐段；模板/生成/商品/编导整段脚本按时间标注
+            或长度比例拆到各段，整体要求每段保留，绝不整段复制。 */
+         const segPrompt = (Array.isArray(kd.segmentPrompts) && kd.segmentPrompts[i])
+-          ? String(kd.segmentPrompts[i])
++          ? String(kd.segmentPrompts[i]) + (parallelMode ? '\n' + segmentPrompt.parallelBoundary(i, plan.count, kd.segmentPrompts[i - 1] || '', kd.segmentPrompts[i + 1] || kd.segmentPrompts[i]) : '')
+           : segmentPrompt.splitPromptForSegments(kd.prompt || task.script || '', plan.segmentSeconds,
+-            { targetSeconds: plan.target, mode: 'script' })[i];
+-        const segNote = plan.count > 1
++            { targetSeconds: plan.target, mode: 'script', parallel: parallelMode })[i];
++        /* 尾帧接力：上一段真尾帧作本段最后一张参考图（逐段生成才有；
++           取帧/上传失败不阻断，降级无尾帧并明示，绝不静默冒充接力）。 */
++        let segImageUrls = imageUrls;
++        let continuityNote = '';
++        if (!parallelMode && i > 0 && prevSegPath && segFileReady(prevSegPath)) {
++          try {
++            const tailPath = path.join(segDir, 'seg' + (i - 1) + '_tail.png');
++            await media.extractTailFrame(prevSegPath, tailPath);
++            const tailUrl = await zzai.uploadFile(base, key, tailPath);
++            segImageUrls = [...imageUrls, tailUrl];
++            continuityNote = '最后一张参考图是上一段成片的最后一帧：本段第一帧必须与它在人物位置、姿势、构图、光线和场景上无缝衔接，从该画面继续动作，不得跳切、不得换场景、不得换装；人物/产品外观仍以前面参考图为准。';
++            task.segTailFrames = task.segTailFrames || {}; task.segTailFrames['ext' + (i - 1)] = tailPath;
++          } catch (e) {
++            task.continuityNote = '第 ' + (i + 1) + ' 段尾帧接力没带上（' + String(e && e.message || e).slice(0, 60) + '），本段无尾帧锚点生成，接缝可能跳切';
++            report(18, '尾帧接力', task.continuityNote + '…');
++          }
++        }
++        const segNote = (plan.count > 1
+           ? '这是整条视频的第 ' + (i + 1) + '/' + plan.count + ' 段：只锁定人物身份与产品外观与参考图一致；场景、动作、台词以本段提示词为准，不要重复开头，不要出现片头片尾字幕。'
+-          : '只锁定人物身份与产品外观与参考图一致；场景、动作、台词以本段提示词为准。';
++          : '只锁定人物身份与产品外观与参考图一致；场景、动作、台词以本段提示词为准。') + continuityNote;
+         /* 状态机+幂等台账：提交前落意图；漫小白台账键当 request_id
+            服务端去重，沧元结果未知拦截对账，终态失败清号新尝试。 */
+         const begin = jobState.beginAttempt(task, slot, {
+@@ -2033,7 +2061,7 @@
+           fingerprintPayload: {
+             provider, modelKey, modelId: submitModelId, seconds: plan.segmentSeconds[i],
+             ratio: task.ratio || '9:16', quality: task.quality || '',
+-            prompt: segPrompt, segNote, refPaths,
++            prompt: segPrompt, segNote, refPaths, continuity: !parallelMode && i > 0, genMode: parallelMode ? 'parallel' : 'serial',
+           },
+         }, saveStrict);
+         if (begin.action === 'blocked') {
+@@ -2060,7 +2088,7 @@
+               modelKey, modelId: submitModelId, requestId, mode: 'template',
+               prompt: segPrompt,
+               segmentNote: segNote,
+-              seconds: plan.segmentSeconds[i], ratio: task.ratio || '9:16', imageUrls,
++              seconds: plan.segmentSeconds[i], ratio: task.ratio || '9:16', imageUrls: segImageUrls,
+               resolution: models.resolutionFor(modelKey, task.quality || '720p'),
+             });
+           } catch (e) {
+@@ -2147,8 +2175,24 @@
+     };
+     report(12, '排队', model.name + ' 共 ' + plan.count + ' 段（目标 ' + plan.target + ' 秒，总价 ¥' + fee.total.toFixed(2)
+       + (fee.extraFee ? '，含拆解/编导费约 ¥' + fee.extraFee.toFixed(2) + '（已付不重复算）' : '')
+-      + '，剩余待付生成费 ¥' + remainingCost.toFixed(2) + '），并发 ' + concurrency + ' 条，排队不预扣…');
+-    const segPaths = await Promise.all(plan.segmentSeconds.map((_, i) => runSeg(i)));
++      + '，剩余待付生成费 ¥' + remainingCost.toFixed(2) + '）' + (plan.count > 1 ? (parallelMode ? '，一起生成（几段同时跑，状态交接保一致）' : '，逐段生成带上一段尾帧接力') : '') + '，排队不预扣…');
++    /* 多段逐段生成（尾帧接力要求上一段先出片）；单段直出不变。
++       已完成段 runSeg 直接复用文件，不重复提交。 */
++    let segPaths;
++    if (parallelMode) {
++      /* 一起生成：各段同时提交（平台并发槽限流），无尾帧，靠同一套参考图
++         同顺序 + 段头/段尾状态交接。任一段失败其余段任务号已存档，
++         重试只补失败段不重复提交。 */
++      const settled = await Promise.allSettled(plan.segmentSeconds.map((_, i) => runSeg(i, null)));
++      const bad = settled.find((r) => r.status === 'rejected');
++      if (bad) throw bad.reason; // 等全部段落定再报错，防后台段还在跑时重试重复提交
++      segPaths = settled.map((r) => r.value);
++    } else {
++      segPaths = [];
++      for (let i = 0; i < plan.segmentSeconds.length; i++) {
++        segPaths.push(await runSeg(i, i > 0 ? segPaths[i - 1] : null));
++      }
++    }
+     let outPath = finalPath;
+     // 拼接+裁尾+烧字幕合并至多一次编码、保原分辨率原帧率；单段无处理
+     // 直接复制官网原文件。旧链 assemble→trimToDuration→burnSubtitleText
+@@ -2159,12 +2203,13 @@
+     if (burnFilter) report(95, '烧字幕', '烧字幕与拼接合并同一次编码…');
+     try {
+       await media.assemblePlanned(segPaths, segPaths.map(() => null), finalPath,
+-        { targetDuration: plan.target, extraVideoFilter: burnFilter || undefined });
++        { targetDuration: plan.target, extraVideoFilter: burnFilter || undefined,
++          crossfadeSec: plan.count > 1 ? 0.4 : 0 });
+     } catch (e) {
+       if (!burnFilter) throw e;
+       report(95, '烧字幕', '字幕没烧上（' + String(e.message || e).slice(0, 60) + '），保留无字幕成片');
+       await media.assemblePlanned(segPaths, segPaths.map(() => null), finalPath,
+-        { targetDuration: plan.target });
++        { targetDuration: plan.target, crossfadeSec: plan.count > 1 ? 0.4 : 0 });
+     }
+     const info = await media.probeVideo(outPath);
+     /* 实扣/预计都写总价（含拆解/编导费），与任务卡、资金明细一致；
+@@ -2205,20 +2250,38 @@
+     if (!Array.isArray(task.segmentTaskIds)) task.segmentTaskIds = [];
+     const chkSeg = store.ensureOutputDir();
+     if (!chkSeg.ok) throw new Error('成片文件夹不可用（' + (chkSeg.error || '不可写') + '），请重新选一个文件夹');
+-    let imageUrlsSeg = null;
++    const parallelSeg = task.genMode === 'parallel' && segPlan.count > 1;
++    let imageUrlsPromise = null;
++    const ensureImageUrlsSeg = (slot) => {
++      if (!imageUrlsPromise) {
++        imageUrlsPromise = (async () => {
++          const urls = [];
++          if (refPathsSeg.length) {
++            report(5, '上传参考图', '正在上传 ' + refPathsSeg.length + ' 张参考图…');
++            for (const fp of refPathsSeg) {
++              if (isCancelled && isCancelled()) throw new Error('已取消');
++              urls.push(await zzai.uploadFile(base, key, fp));
++            }
++          }
++          return urls;
++        })();
++      }
++      return imageUrlsPromise.catch((e) => { jobState.markNotSubmitted(task, slot, e, saveStrictSeg); throw e; });
++    };
+     let spentSeg = 0, spentKnownSeg = true;
+-    const segPaths = [];
+-    for (let i = 0; i < segPlan.count; i++) {
+-      const segPath = path.join(segDir, 'seg' + i + '.mp4');
+-      segPaths.push(segPath);
+-      if (segFileReady(segPath)) continue; // 已下载段不重生成
++    const segPaths = Array.from({ length: segPlan.count }, (_, i) => path.join(segDir, 'seg' + i + '.mp4'));
++    const runSegZzai = async (i) => {
++      const segPath = segPaths[i];
++      if (segFileReady(segPath)) return; // 已下载段不重生成
+       const slot = 'revseg' + i;
+-      const segPrompt = String(kd.segmentPrompts[i]);
++      const segPrompt = String(kd.segmentPrompts[i]) + (parallelSeg
++        ? '\n' + segmentPrompt.parallelBoundary(i, segPlan.count, kd.segmentPrompts[i - 1] || '', kd.segmentPrompts[i + 1] || kd.segmentPrompts[i]) : '');
+       const beginSeg = jobState.beginAttempt(task, slot, {
+         provider: 'zzai', modelKey, seconds: segPlan.segmentSeconds[i], serverIdempotent: false,
+         existingRemoteTaskId: task.segmentTaskIds[i] || '',
+         fingerprintPayload: { provider: 'zzai', modelKey, seconds: segPlan.segmentSeconds[i],
+-          quality: task.quality || '', ratio: task.ratio || '9:16', prompt: segPrompt, refPaths: refPathsSeg },
++          quality: task.quality || '', ratio: task.ratio || '9:16', prompt: segPrompt, refPaths: refPathsSeg,
++          continuity: !parallelSeg && i > 0, genMode: parallelSeg ? 'parallel' : 'serial' },
+       }, saveStrictSeg);
+       if (beginSeg.action === 'blocked') {
+         const e = new Error('第 ' + (i + 1) + ' 段已停下防重复扣费：' + beginSeg.reason);
+@@ -2227,24 +2290,32 @@
+       if (beginSeg.isNewAttempt) task.segmentTaskIds[i] = null;
+       let segTaskId = beginSeg.attempt.remoteTaskId || task.segmentTaskIds[i] || null;
+       if (beginSeg.action !== 'resume' || !segTaskId) {
+-        if (imageUrlsSeg === null) {
+-          imageUrlsSeg = [];
++        const imageUrlsSeg = await ensureImageUrlsSeg(slot);
++        /* 尾帧接力：本段已逐段顺序生成，上一段尾帧追加为最后一张参考图；
++           超模型带图上限时保尾帧、截前面参考图末尾并明示。失败降级明示。 */
++        let segImageUrls = imageUrlsSeg;
++        let segPromptFinal = segPrompt;
++        if (!parallelSeg && i > 0 && segFileReady(segPaths[i - 1])) {
+           try {
+-            if (refPathsSeg.length) {
+-              report(5, '上传参考图', '正在上传 ' + refPathsSeg.length + ' 张参考图…');
+-              for (const fp of refPathsSeg) {
+-                if (isCancelled && isCancelled()) throw new Error('已取消');
+-                imageUrlsSeg.push(await zzai.uploadFile(base, key, fp));
+-              }
+-            }
+-          } catch (e) { jobState.markNotSubmitted(task, slot, e, saveStrictSeg); throw e; }
++            const tailPath = path.join(segDir, 'seg' + (i - 1) + '_tail.png');
++            await media.extractTailFrame(segPaths[i - 1], tailPath);
++            const tailUrl = await zzai.uploadFile(base, key, tailPath);
++            const cap = model.maxImages || 9;
++            segImageUrls = [...imageUrlsSeg.slice(0, Math.max(0, cap - 1)), tailUrl];
++            if (imageUrlsSeg.length > cap - 1) task.refTruncationNote = '参考图 ' + imageUrlsSeg.length + ' 张加尾帧超 ' + model.name + ' 上限 ' + cap + ' 张，已截取前 ' + (cap - 1) + ' 张加尾帧';
++            segPromptFinal = segPrompt + '\n最后一张参考图是上一段成片的最后一帧：本段第一帧必须与它在人物位置、姿势、构图、光线和场景上无缝衔接，从该画面继续动作，不得跳切、不得换场景、不得换装。';
++            task.segTailFrames = task.segTailFrames || {}; task.segTailFrames['revseg' + (i - 1)] = tailPath;
++          } catch (e) {
++            task.continuityNote = '第 ' + (i + 1) + ' 段尾帧接力没带上（' + String(e && e.message || e).slice(0, 60) + '），本段无尾帧锚点生成';
++            report(18, '尾帧接力', task.continuityNote + '…');
++          }
+         }
+         report(10 + Math.round((i / segPlan.count) * 70), '提交生成',
+           '正在向 zzai 提交第 ' + (i + 1) + '/' + segPlan.count + ' 段（' + segPlan.segmentSeconds[i] + ' 秒，逐段提示词绑定）…');
+         let subSeg;
+         try {
+           subSeg = await zzai.submitVideo(base, key, {
+-            modelKey, prompt: segPrompt, imageUrls: imageUrlsSeg,
++            modelKey, prompt: segPromptFinal, imageUrls: segImageUrls,
+             seconds: segPlan.segmentSeconds[i], resolution: task.quality,
+             ratio: task.ratio || '9:16', maxCost: task.maxCost,
+           });
+@@ -2294,12 +2365,20 @@
+       if (resultSeg.cost !== null && resultSeg.cost !== undefined) spentSeg += Number(resultSeg.cost) || 0;
+       else spentKnownSeg = false;
+       jobState.markSucceeded(task, slot, resultSeg.cost, saveStrictSeg);
++    };
++    if (parallelSeg) {
++      report(10, '一起生成', '共 ' + segPlan.count + ' 段一起生成（几段同时提交，状态交接保一致）…');
++      const settledSeg = await Promise.allSettled(segPaths.map((_, i) => runSegZzai(i)));
++      const badSeg = settledSeg.find((r) => r.status === 'rejected');
++      if (badSeg) throw badSeg.reason; // 同上：全部落定再报错
++    } else {
++      for (let i = 0; i < segPlan.count; i++) await runSegZzai(i);
+     }
+     const safeNameSeg = (task.name || '反推重新生成').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || '反推重新生成';
+     const finalPathSeg = path.join(chkSeg.dir, `${safeNameSeg}_${task.id.slice(-6)}.mp4`);
+     report(90, '拼接', '正在拼接 ' + segPlan.count + ' 段（同规格零编码 concat copy）…');
+     const asm = await media.assemblePlanned(segPaths, segPaths.map(() => null), finalPathSeg,
+-      { targetDuration: segPlan.target });
++      { targetDuration: segPlan.target, crossfadeSec: segPlan.count > 1 ? 0.4 : 0 });
+     task.assembleInfo = { encodes: asm.encodes, concatCopy: !!asm.concatCopy, copied: !!asm.copied };
+     media.applyPostProcessState(task, { rawSaved: true, skipped: true, reason: 'raw-saved' });
+     const infoSeg = await media.probeVideo(finalPathSeg);
+diff -ruN F:/2026-12-24-22-41-52/test1225b/asar-src/src/media.js F:/2026-12-24-22-41-52/test1225c/asar-src/src/media.js
+--- F:/2026-12-24-22-41-52/test1225b/asar-src/src/media.js	2026-12-25 18:51:00.529076800 +0800
++++ F:/2026-12-24-22-41-52/test1225c/asar-src/src/media.js	2026-12-25 19:50:18.946486400 +0800
+@@ -529,8 +529,15 @@
+     const pl = plans && plans[i];
+     return pl && pl.needsTrim ? Math.max(0.1, pl.end - pl.head) : (infos[i].duration || 0);
+   });
+-  const X = takes.length > 1 ? 0.12 : 0;
+-  const joinedDur = segDur.reduce((a, b) => a + b, 0) - X * (takes.length - 1);
++  /* 交叉淡化可选（2026-12-25 分段拼接不流畅）：opts.crossfadeSec>0 时
++     多段走 xfade/acrossfade 一次 crf14 编码（接缝叠化，时长扣重叠）；
++     不传保持旧口径（同规格 concat copy 零编码无损、编码路径 0.12s）；
++     单段永不淡化、直存原文件。淡化时长封顶 0.5s 且不超过最短段一半。 */
++  const wantX = takes.length > 1 && Number(o.crossfadeSec) > 0
++    ? Math.min(0.5, Number(o.crossfadeSec), Math.min(...segDur) / 2) : 0;
++  const X = takes.length > 1 ? (wantX || 0.12) : 0;
++  const sumDur = segDur.reduce((a, b) => a + b, 0);
++  const joinedDur = sumDur - X * (takes.length - 1);
+   const cap = Number(o.targetDuration) > 0 && joinedDur > Number(o.targetDuration) + 0.25
+     ? Number(o.targetDuration) : 0;
+   const anyTrim = (plans || []).some((pl) => pl && pl.needsTrim);
+@@ -539,7 +546,7 @@
+     return { outPath, copied: true, encodes: 0, trimmed: false, cutSec: 0, duration: infos[0].duration };
+   }
+   // v7.15.21 多段无损拼接：无裁切/无滤镜/同规格时 concat copy，零编码
+-  if (takes.length > 1 && !anyTrim && !cap && !o.extraVideoFilter
++  if (takes.length > 1 && !wantX && !anyTrim && !cap && !o.extraVideoFilter
+       && infos.every((x) => x.width === infos[0].width && x.height === infos[0].height
+         && Math.abs((x.fps||0) - (infos[0].fps||0)) < 0.01 && !!x.hasAudio === !!infos[0].hasAudio)) {
+     takes.forEach((t) => assertDistinct(t, outPath, '装配'));
+@@ -549,13 +556,13 @@
+       await runFfmpeg(['-v','error','-y','-f','concat','-safe','0','-i',listPath,'-c','copy','-movflags','+faststart',outPath]);
+       const after = await probeVideo(outPath).catch(() => ({ duration: joinedDur }));
+       /* v7.15.34 拼接护栏：以视频时长核对，偏差>0.1秒明示报错不静默交付 */
+-      const dev = Math.abs((after.duration || 0) - joinedDur);
+-      if (dev > 0.1) throw new Error('无损拼接后时长偏差 ' + dev.toFixed(2) + ' 秒（预期 ' + joinedDur.toFixed(2) + ' 秒，实际 ' + Number(after.duration||0).toFixed(2) + ' 秒），已停下请检查各段文件');
++      const dev = Math.abs((after.duration || 0) - sumDur);
++      if (dev > 0.1) throw new Error('无损拼接后时长偏差 ' + dev.toFixed(2) + ' 秒（预期 ' + sumDur.toFixed(2) + ' 秒，实际 ' + Number(after.duration||0).toFixed(2) + ' 秒），已停下请检查各段文件');
+       return { outPath, copied: true, encodes: 0, trimmed: false, cutSec: 0, duration: after.duration, concatCopy: true, durationDev: dev };
+     } catch { /* concat copy 失败回落一次编码并明示 */ } finally { try { fs.unlinkSync(listPath); } catch {} }
+   }
+   /* v7.15.34 单段/多段无损护栏：guardLossless 时禁止静音裁/滤镜/封顶重编码 */
+-  if (o.guardLossless && (anyTrim || cap || o.extraVideoFilter)) throw new Error('无损护栏：本次装配需裁切/滤镜/时长封顶重编码，已停下（原文件未动）');
++  if (o.guardLossless && (anyTrim || cap || o.extraVideoFilter || wantX)) throw new Error('无损护栏：本次装配需裁切/滤镜/时长封顶/交叉淡化重编码，已停下（原文件未动）');
+   takes.forEach((t) => assertDistinct(t, outPath, '装配'));
+   const args = ['-v', 'error', '-y'];
+   takes.forEach((t) => args.push('-i', t));
+@@ -619,7 +626,7 @@
+   return {
+     outPath, copied: false, encodes: 1,
+     trimmed: !!cap, cutSec: cap ? +(joinedDur - cap).toFixed(2) : 0,
+-    duration: after.duration,
++    duration: after.duration, crossfadeSec: takes.length > 1 ? X : 0,
+   };
+ }
+ 
+diff -ruN F:/2026-12-24-22-41-52/test1225b/asar-src/src/pipeline.js F:/2026-12-24-22-41-52/test1225c/asar-src/src/pipeline.js
+--- F:/2026-12-24-22-41-52/test1225b/asar-src/src/pipeline.js	2026-12-25 18:51:00.538051700 +0800
++++ F:/2026-12-24-22-41-52/test1225c/asar-src/src/pipeline.js	2026-12-25 19:50:18.954972500 +0800
+@@ -526,7 +526,7 @@
+        替换条款全程保留+本段窗口头；无自带提示词走 buildPrompt 逐段台词。 */
+     let prompt = (task.kindData && task.kindData.prompt)
+       ? segmentPrompt.splitPromptForSegments(task.kindData.prompt, segments,
+-        { targetSeconds: segments.reduce((a, b) => a + b, 0), mode: 'instruction' })[i]
++        { targetSeconds: segments.reduce((a, b) => a + b, 0), mode: 'instruction', parallel: isParallelTask(task) })[i]
+       : buildPrompt({
+       segmentIndex: i, segmentSeconds: sec, scriptLine: lines[i] || '',
+       ratio: task.ratio, hasRoleRef: !!refs.role,
+@@ -1005,14 +1005,17 @@
+       plans.push(await media.planTrim(takes[i], override));
+     }
+     this.progress(task, '装配成片', 92, takes.length > 1
+-      ? '接缝 0.12 秒交叉溶解，裁切+拼接合并一次编码、保原分辨率原帧率…'
++      ? (isR11 ? '多段同规格无损直拼（不重编码）…' : '接缝 0.4 秒交叉淡化，裁切+拼接合并一次编码、保原分辨率原帧率…')
+       : '单段成片：无需处理时直接保存官网原文件（真无损）…');
+     const safeName = (task.name || '复刻成片').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || '复刻成片';
+     let finalPath = path.join(outDir, `${safeName}_${task.id.slice(-6)}.mp4`);
+     // 裁切+装配+裁尾至多一次编码；单段无处理零编码复制原文件。
+     // 旧链 trimTake 编码→assemble 降档编码→trimToDuration 再编码，
+     // 单段 Muse Video 2.0 也被重编多次，是成片糊的主因。
+-    const assembled = await media.assemblePlanned(takes, plans, finalPath, { targetDuration: isR11 ? 0 : targetDuration });
++    /* 交叉淡化：非 1:1 多段 0.4s xfade/acrossfade 缓解接缝跳切（一次编码）；
++       1:1 无损口径不动（同规格 concat copy），单段直存不动。 */
++    const assembled = await media.assemblePlanned(takes, plans, finalPath,
++      { targetDuration: isR11 ? 0 : targetDuration, crossfadeSec: (!isR11 && takes.length > 1) ? 0.4 : 0 });
+     task.assembleEncodes = assembled.encodes;
+     task.assembleCopiedOriginal = !!assembled.copied;
+     // v7.15.21 单段零后处理逐字节SHA门：不一致回滚直拷原片
+@@ -1046,7 +1049,7 @@
+         return pl && pl.needsTrim ? Math.max(0.1, pl.end - pl.head) : (segInfos[i].duration || 0);
+       });
+       let expectedDuration = plannedDur.reduce((a, b) => a + b, 0);
+-      if (assembled.encodes > 0 && takes.length > 1) expectedDuration -= 0.12 * (takes.length - 1);
++      if (assembled.encodes > 0 && takes.length > 1) expectedDuration -= (assembled.crossfadeSec || 0.12) * (takes.length - 1);
+       if (assembled.trimmed && targetDuration) expectedDuration = Number(targetDuration);
+       const fps0 = (segInfos[0] && segInfos[0].fps) || finalInfo.fps || 24;
+       const expectedFrameCount = Math.round(expectedDuration * fps0);
+@@ -1377,7 +1380,11 @@
+     for (const pth of scenePaths) { sceneUrls.push(await this.uploadRequired(base, zzKey, pth, '场景参考图')); }
+     const sceneUrl = sceneUrls[0] || null;
+     // 角色替换极速版只带 1 张人物图（只换人不换产品），商品/场景图不带、明示
+-    const imageUrls = model.charswap ? roleUrls.slice(0, 1) : orderRefImages(prodUrls, roleUrls, sceneUrls, model.maxImages || 9);
++    /* 逐段模式预留 1 个参考位给上一段尾帧接力（一起生成无尾帧不预留，
++       角色替换极速版只带 1 张人物图不带尾帧）。 */
++    const tailReserve = (!model.charswap && segments.length > 1 && task.genMode !== 'parallel') ? 1 : 0;
++    const imageUrls = model.charswap ? roleUrls.slice(0, 1)
++      : orderRefImages(prodUrls, roleUrls, sceneUrls, Math.max(1, (model.maxImages || 9) - tailReserve));
+     for (const u of imageUrls) await this.verifyMaterialUrl(u, '参考图');
+     let audioUrls = [];
+     if (task.files.voice) {
+@@ -1465,7 +1472,7 @@
+         dialogueNew: (task.kindData || {}).dialogueNew,
+         lines: (Array.isArray(task.segLines) && task.segLines.length === segments.length) ? task.segLines : [],
+         prompts: segmentPrompt.splitPromptForSegments(prompt, segments,
+-          { targetSeconds: duration, mode: 'instruction' }),
++          { targetSeconds: duration, mode: 'instruction', parallel: task.genMode === 'parallel' }),
+         shotCount: segments.length,
+         imageCount: imageUrls.length, videoCount: 1, audioCount: audioUrls.length,
+         estCost: remainingCost, totalEstCost: task.estCost,
+@@ -1498,10 +1505,29 @@
+           if (recovered.state !== 'done') throw new Error('第 ' + (i + 1) + ' 段对账未完成（' + recovered.state + '），任务号已保留');
+           takes[i] = recovered.file;
+         } else {
+-        const segPrompt = segments.length > 1
++        const segPromptBase = segments.length > 1
+           ? segmentPrompt.splitPromptForSegments(prompt, segments,
+-            { targetSeconds: duration, mode: 'instruction' })[i]
++            { targetSeconds: duration, mode: 'instruction', parallel: task.genMode === 'parallel' })[i]
+           : prompt;
++        /* 尾帧接力（逐段模式）：上一段真尾帧追加为最后一张参考图，
++           @图片N 编号区在前面不动；取帧/上传失败降级明示不阻断。 */
++        let segImageUrls = imageUrls;
++        let segPrompt = segPromptBase;
++        const prevFile = i > 0 ? (takes[i - 1] || (task.segmentFiles && task.segmentFiles[segIdOf(i - 1)])) : null;
++        if (tailReserve && prevFile && fs.existsSync(prevFile)) {
++          try {
++            const tailPath = await media.extractTailFrame(prevFile, path.join(segsDir, segIdOf(i - 1) + '_tail.png'));
++            const tailUrl = await this.uploadIfLocal(base, zzKey, tailPath);
++            if (!tailUrl) throw new Error('尾帧上传未返回链接');
++            await this.verifyMaterialUrl(tailUrl, '上一段尾帧图');
++            segImageUrls = [...imageUrls, tailUrl];
++            segPrompt = segPromptBase + '\n最后一张参考图是上一段成片的最后一帧：本段第一帧必须与它在人物位置、姿势、构图、光线和场景上无缝衔接，从该画面继续动作，不得跳切、不得换场景、不得换装；人物/商品替换仍以替换图为准。';
++            task.segTailFrames = task.segTailFrames || {}; task.segTailFrames[segIdOf(i - 1)] = tailPath;
++          } catch (e) {
++            task.continuityNote = '第 ' + (i + 1) + ' 段尾帧接力没带上（' + String(e && e.message || e).slice(0, 60) + '），本段无尾帧锚点生成，接缝可能跳切';
++            this.progress(task, '尾帧接力', 12, task.continuityNote + '…');
++          }
++        }
+         /* 状态机+幂等台账：提交前落意图。漫小白台账键直接当 request_id
+            （服务端幂等，同键重发不新建任务）；沧元未核实服务端幂等，
+            结果未知拦截对账。指纹用稳定参数（本地路径/提示词），不用
+@@ -1514,7 +1540,7 @@
+           fingerprintPayload: {
+             provider, modelKey, modelId: model.modelId, seconds: segments[i],
+             resolution, ratio: task.ratio || '9:16', prompt: segPrompt,
+-            srcVideo, segStart: starts[i], prodPaths, rolePaths, scenePaths,
++            srcVideo, segStart: starts[i], prodPaths, rolePaths, scenePaths, continuity: !!tailReserve && i > 0,
+             voice: (task.files && task.files.voice) || '',
+           },
+         }, saveStrict);
+@@ -1542,7 +1568,7 @@
+             sub = await providerModule.submitSegment(providerKey, {
+               modelKey, modelId: model.modelId, requestId, mode: 'replication',
+               prompt: segPrompt, seconds: segments[i], refVideoSeconds: segments[i],
+-              resolution, ratio: task.ratio || '9:16', imageUrls, videoUrls: [clipUrls[i]], audioUrls,
++              resolution, ratio: task.ratio || '9:16', imageUrls: segImageUrls, videoUrls: [clipUrls[i]], audioUrls,
+               roleImageCount: model.charswap ? Math.min(1, roleUrls.length) : Math.max(0, Math.min(9, roleUrls.length, imgCap - prodUrls.length)),
+             });
+           } catch (e) {
+diff -ruN F:/2026-12-24-22-41-52/test1225b/asar-src/src/preload.js F:/2026-12-24-22-41-52/test1225c/asar-src/src/preload.js
+--- F:/2026-12-24-22-41-52/test1225b/asar-src/src/preload.js	2026-12-25 18:51:00.547028300 +0800
++++ F:/2026-12-24-22-41-52/test1225c/asar-src/src/preload.js	2026-12-25 19:50:18.965943000 +0800
+@@ -54,6 +54,7 @@
+   mixVideos: (inputs, opts) => ipcRenderer.invoke('mix-videos', inputs, opts),
+   saveUserTpls: (list) => ipcRenderer.invoke('save-user-tpls', list),
+   setR11GenMode: (mode) => ipcRenderer.invoke('set-r11-gen-mode', mode),
++  setSegmentGenMode: (mode) => ipcRenderer.invoke('set-segment-gen-mode', mode),
+   saveCangyuanKey: (key) => ipcRenderer.invoke('save-cangyuan-key', key),
+   saveProviderKey: (provider, group, key) => ipcRenderer.invoke('save-provider-key', provider, group, key),
+   clearProviderKey: (provider, group) => ipcRenderer.invoke('clear-provider-key', provider, group),
+diff -ruN F:/2026-12-24-22-41-52/test1225b/asar-src/src/renderer/app.js F:/2026-12-24-22-41-52/test1225c/asar-src/src/renderer/app.js
+--- F:/2026-12-24-22-41-52/test1225b/asar-src/src/renderer/app.js	2026-12-25 18:51:00.555006200 +0800
++++ F:/2026-12-24-22-41-52/test1225c/asar-src/src/renderer/app.js	2026-12-25 19:50:18.972924200 +0800
+@@ -81,6 +81,8 @@
+   /* 1:1 页：开关默认值照原站 remake2.html（商品/角色/场景/音色保持不变，
+      字幕/水印 AI 去除，背景音乐保持不变）；生成数量固定 1（原站固定 1 条禁用，
+      R-04，2026-12-09）。 */
++  var segmentGenMode = 'serial'; // 多段任务生成方式（模板/生成/商品/编导/反推/框架等），默认逐段、记住选择
++  function renderSegmentGenMode() { document.querySelectorAll('[data-segment-genmode] button').forEach(function (b) { var on = b.getAttribute('data-val') === segmentGenMode; b.classList.toggle('active', on); if (on) b.setAttribute('aria-pressed', 'true'); else b.removeAttribute('aria-pressed'); }); }
+   var r11 = { line: null, res: '720P', ratio: '9:16', count: 1, genMode: 'serial', video: null, videoName: '', sizeMB: null, duration: null, link: '', probing: false, set: { product: 'keep', person: 'keep', scene: 'keep', voice: 'keep', dialogue: 'keep', subtitle: 'remove', watermark: 'remove', bgm: 'keep' }, ups: { product: [], person: [], scene: [] }, dialogueNew: '' }; /* v7.10：商品/角色/场景图都是数组（多张），三类合计 ≤9 张配额 */
+   /* 探查序号：上传开始 +1，probe/兜底返回后只认当前序号，防止用户快速换
+      视频时旧的 probe 回来把 probing 误清、或把旧时长写到新视频上 */
+@@ -1747,7 +1749,7 @@
+     var est = estUnitNow(m.key, d, res, ratio);
+     if (!lockBtn('genSubmitBtn')) return;
+     try {
+-      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen', name: '视频生成 · ' + d + ' 秒', modelKey: m.key, duration: d, count: c, quality: res.toLowerCase(), ratio: ratio, refImages: genRefs.slice(), kindData: { prompt: prompt }, estCost: est === null ? undefined : est, confirmed: true });
++      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen', genMode: segmentGenMode, name: '视频生成 · ' + d + ' 秒', modelKey: m.key, duration: d, count: c, quality: res.toLowerCase(), ratio: ratio, refImages: genRefs.slice(), kindData: { prompt: prompt }, estCost: est === null ? undefined : est, confirmed: true });
+       if (!r.ok) { toast(r.error || '建任务失败'); return; }
+       toast('已加入队列：' + (r.tasks || []).length + ' 条任务' + (est === null ? '' : '，每条预计 ' + unitFeeText(estUnitEntry(m.key, d, res, ratio))) + '，开始生成后可在右侧任务列表查看进度');
+       enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+@@ -2020,7 +2022,7 @@
+       var chain = prodState.structs.join(' → ');
+       var prompt = buildRewritePrompt({ kind: 'prod', dur: prodState.dur, structText: '自由结构创作 · ' + (rn ? '一键套用配方「' + rn + '」' : '自由搭配结构') + '，共 ' + prodState.structs.length + ' 个结构按此顺序分段叙事：' + prodState.structs.map(function (s, i) { return '第' + (i + 1) + '段「' + s + '」'; }).join(' → '), prodName: name, desc: info, country: country, lang: lang, hasProdImg: refs.length > 0 });
+       if (prodBtn) prodBtn.textContent = prodBtnText;
+-      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'prod', mode: prodState.lenMode === 'long' ? 'long' : 'short', name: '商品生视频 · ' + (prodState.lenMode === 'long' ? '长视频 ' + prodState.dur + '秒 · ' : '') + (rn || '自由搭配') + ' · ' + name.trim(), modelKey: m.key, duration: prodState.dur, count: c, quality: res.toLowerCase(), ratio: ratio, refImages: refs, kindData: { prompt: prompt, structName: rn || '自由搭配', prodRecipe: rn, prodStructs: chain, lenMode: prodState.lenMode, targetSeconds: prodState.dur, segments: prodState.lenMode === 'long' ? longSegPlan(m, prodState.dur).segmentSeconds : undefined }, estCost: est === null ? undefined : est, confirmed: true });
++      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'prod', genMode: segmentGenMode, mode: prodState.lenMode === 'long' ? 'long' : 'short', name: '商品生视频 · ' + (prodState.lenMode === 'long' ? '长视频 ' + prodState.dur + '秒 · ' : '') + (rn || '自由搭配') + ' · ' + name.trim(), modelKey: m.key, duration: prodState.dur, count: c, quality: res.toLowerCase(), ratio: ratio, refImages: refs, kindData: { prompt: prompt, structName: rn || '自由搭配', prodRecipe: rn, prodStructs: chain, lenMode: prodState.lenMode, targetSeconds: prodState.dur, segments: prodState.lenMode === 'long' ? longSegPlan(m, prodState.dur).segmentSeconds : undefined }, estCost: est === null ? undefined : est, confirmed: true });
+       if (!r.ok) { toast(r.error || '建任务失败'); return; }
+       toast('已拆解重写并加入队列：' + (r.tasks || []).length + ' 条任务（' + (rn || '自由搭配') + ' · ' + prodState.dur + ' 秒），开始生成后可在右侧任务列表查看进度');
+       enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+@@ -2163,7 +2165,7 @@
+         refs: { role: frameState.personImg || null, scene: null, prod: (frameState.imgs[0] || null) },
+         modelKey: m.key, quality: effRes('frame').toLowerCase(), ratio: activeSegVal('frameRatioSeg', 'data-frame-ratio') || '9:16',
+         mode: frameState.lenMode === 'long' ? 'long' : 'short',
+-        kind: 'frame', kindData: { prompt: framePrompt, count: c, refImages: frameState.imgs.slice(1), lenMode: frameState.lenMode, targetSeconds: eff, segments: frameState.lenMode === 'long' ? longSegPlan(m, eff).segmentSeconds : undefined },
++        kind: 'frame', genMode: segmentGenMode, kindData: { prompt: framePrompt, count: c, refImages: frameState.imgs.slice(1), lenMode: frameState.lenMode, targetSeconds: eff, segments: frameState.lenMode === 'long' ? longSegPlan(m, eff).segmentSeconds : undefined },
+         script: '',
+         estCost: est === null ? undefined : Math.round((est + decomposeFeeEst() / c) * 100) / 100,
+         confirmed: true, // 框架页没有改动清单确认入口，提交即确认；不传流水线会直接报错、任务永远启动不了
+@@ -2541,7 +2543,7 @@
+     if (d) chips += '<span class="task-chip">' + Math.ceil(d) + 's</span>';
+     if (t.ratio && t.kind !== 'enh') chips += '<span class="task-chip">' + esc(t.ratio) + '</span>';
+     if (t.quality) chips += '<span class="task-chip">' + esc(String(t.quality).toUpperCase()) + '</span>';
+-    if (t.kind === 'r11') chips += '<span class="task-chip">' + (t.genMode === 'parallel' ? '一起生成' : '逐段生成') + '</span>';
++    if (t.genMode) chips += '<span class="task-chip">' + (t.genMode === 'parallel' ? '一起生成' : '逐段生成') + '</span>';
+     /* 成片文件真在本机（主进程 outputExists 核实）就按完成卡显示，不看 status：
+        状态停在 waiting/running/failed 也不能黑屏、不能再给拉取/开始（点了会
+        重复提交扣费）。无成片才走等待/生成中流程。 */
+@@ -3016,7 +3018,7 @@
+     var modelName = (typeof localTaskLabel === 'function' ? localTaskLabel(t) : '') || t.model || t.modelKey || '';
+     if (modelName) tags.push(modelName);
+     /* v7.7：视频管理卡同样标明 1:1 生成方式（逐段/一起） */
+-    if (t.kind === 'r11') tags.push(t.genMode === 'parallel' ? '一起生成' : '逐段生成');
++    if (t.genMode) tags.push(t.genMode === 'parallel' ? '一起生成' : '逐段生成');
+     /* 成片文件真在本机（主进程 outputExists 核实）就按原站完成卡显示，
+        不看 status：状态停在 waiting/running/failed 也必须预览 + 下载，
+        不显示拉取成片/开始生成/说明文字（点了会重复提交扣费）。
+@@ -3489,7 +3491,7 @@
+     var est = longEst ? longEst.amount : (plan ? plan.cost : estUnitNow(m.key, dur, res, ratio));
+     if (!lockBtn('sdShootBtn')) return;
+     try {
+-      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen', mode: sdState.lenMode === 'long' ? 'long' : 'short', name: '超级编导 · ' + (sdState.lenMode === 'long' ? '长视频 ' : '') + dur + ' 秒', modelKey: m.key, duration: dur, count: 1, quality: res.toLowerCase(), ratio: ratio, refImages: refs, refAudios: sdState.audio ? [sdState.audio] : [], kindData: { prompt: prompt, lenMode: sdState.lenMode, targetSeconds: dur, segments: plan ? plan.segmentSeconds : undefined, directorAudio: sdState.audio ? { path: sdState.audio.path, name: sdState.audio.name } : undefined }, estCost: (est === null || est === undefined) ? undefined : Math.round((est + sdDirectorFee()) * 100) / 100, confirmed: true });
++      var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen', genMode: segmentGenMode, mode: sdState.lenMode === 'long' ? 'long' : 'short', name: '超级编导 · ' + (sdState.lenMode === 'long' ? '长视频 ' : '') + dur + ' 秒', modelKey: m.key, duration: dur, count: 1, quality: res.toLowerCase(), ratio: ratio, refImages: refs, refAudios: sdState.audio ? [sdState.audio] : [], kindData: { prompt: prompt, lenMode: sdState.lenMode, targetSeconds: dur, segments: plan ? plan.segmentSeconds : undefined, directorAudio: sdState.audio ? { path: sdState.audio.path, name: sdState.audio.name } : undefined }, estCost: (est === null || est === undefined) ? undefined : Math.round((est + sdDirectorFee()) * 100) / 100, confirmed: true });
+       if (!r.ok) { toast(r.error || '建任务失败'); return; }
+       toast('一键出片已提交：' + m.name + (est === null || est === undefined ? '' : '，预计 ¥' + (Number(est) + sdDirectorFee()).toFixed(2) + '（含编导费）') + '，进度见视频管理');
+       enqueueAutoStart((r.tasks || []).map(function (t) { return t.id; }));
+@@ -3659,7 +3661,7 @@
+     if (verr) { toast(verr); return; }
+     if (!st.video.duration) { toast('没读到视频时长，无法确认是否在 ' + meta.minSec + '–' + meta.maxSec + ' 秒内，请换一条视频'); return; }
+     var draft = {
+-      kind: kind,
++      kind: kind, genMode: segmentGenMode,
+       videos: [{ path: st.video.path, name: st.video.name, duration: st.video.duration, sizeMB: st.video.sizeMB }],
+       confirmed: true
+     };
+@@ -3785,6 +3787,12 @@
+       }
+       var segBtn = e.target.closest('.seg button, .cseg button');
+       /* v7.7：1:1 生成方式开关（逐段/一起），切换后记住（主进程 settings） */
++      if (segBtn && segBtn.closest('[data-segment-genmode]')) {
++        segmentGenMode = segBtn.getAttribute('data-val') === 'parallel' ? 'parallel' : 'serial';
++        renderSegmentGenMode();
++        if (window.api && window.api.setSegmentGenMode) window.api.setSegmentGenMode(segmentGenMode);
++        return;
++      }
+       if (segBtn && segBtn.closest('[data-r11-genmode]')) {
+         r11.genMode = segBtn.getAttribute('data-val') === 'parallel' ? 'parallel' : 'serial';
+         renderR11Settings();
+@@ -4488,7 +4496,7 @@
+         try {
+           var revImgs2 = revState.useProd ? revState.imgs.slice(0, 9) : [];
+           if (isExternalModel(m) && !revImgs2.length) { toast(m.name + ' 至少需要 1 张参考图，请先在反推页上传商品图'); return; }
+-          var r2 = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen',
++          var r2 = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen', genMode: segmentGenMode,
+             name: '反推重新生成 · ' + totalD + ' 秒（' + segDurs.length + '段拼接）',
+             modelKey: m.key, duration: totalD, count: 1, quality: res.toLowerCase(), ratio: '9:16', refImages: revImgs2,
+             kindData: { revRegen: true, revSourceTaskId: snap ? snap.id : null, prompt: prompt, segmentPrompts: revSegs.map(function (sg) { return sg.prompt; }),
+@@ -4496,7 +4504,7 @@
+             estCost: segEst === null ? undefined : segEst, confirmed: true });
+           if (!r2.ok) { toast(r2.error || '建任务失败'); return; }
+           if (snap && !revSnapshotCurrent(snap)) { toast('生成期间反推结果已切换，任务已登记但未自动开始，请在任务列表确认后再开始'); renderModList('gen'); return; }
+-          toast('已登记 1 条反推重新生成任务（' + m.name + '，共 ' + segDurs.length + ' 段 ' + segDurs.join('+') + '=' + totalD + ' 秒，逐段生成后拼接'
++          toast('已登记 1 条反推重新生成任务（' + m.name + '，共 ' + segDurs.length + ' 段 ' + segDurs.join('+') + '=' + totalD + ' 秒，' + (segmentGenMode === 'parallel' ? '一起生成' : '逐段生成') + '后拼接'
+             + (segEst === null ? '，费用按实际扣费结算' : '，预计 ¥' + segEst.toFixed(2)) + '），可在右侧任务列表查看进度'
+             + (revImgs2.length ? '' : '；未带商品图，纯文生商品外观不保证'));
+           enqueueAutoStart((r2.tasks || []).map(function (t) { return t.id; }));
+@@ -4532,7 +4540,7 @@
+       try {
+         var revImgs = revState.useProd ? revState.imgs.slice(0, 9) : [];
+         if (isExternalModel(m) && !revImgs.length) { toast(m.name + ' 至少需要 1 张参考图，请先在反推页上传商品图'); return; }
+-        var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen',
++        var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'gen', genMode: segmentGenMode,
+           name: '反推重新生成 · ' + d + ' 秒',
+           modelKey: m.key, duration: d, count: 1, quality: res.toLowerCase(), ratio: '9:16', refImages: revImgs,
+           kindData: { prompt: prompt, revRegen: !!snap, revSourceTaskId: snap ? snap.id : null }, estCost: est === null ? undefined : est, confirmed: true });
+@@ -4723,7 +4731,7 @@
+             + '。保留以上提示词的镜头、动作、节奏与画面结构，把其中产品/主体替换为我的产品（见随附产品图），产品清晰可辨认；竖屏 9:16。')
+           : buildRewritePrompt({ kind: 'tpl', dur: cyPlan2 ? tdTargetSeconds(t) : t.dur, structText: t.struct, tplName: t.name, tplCat: t.cat, prodName: ($('tdProdName') || {}).value, desc: ($('tdDesc') || {}).value || '', country: ($('tdCountry') || {}).value || '中国', lang: ($('tdLang') || {}).value || '普通话', hasProdImg: refs.length > 0, shots: rwShots });
+         if (tdBtn) tdBtn.textContent = tdBtnText;
+-        var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'tpl', name: '模板生视频 · ' + t.name, modelKey: m.key, duration: cyPlan2 ? tdTargetSeconds(t) : t.dur, count: c, quality: res.toLowerCase(), ratio: tratio, refImages: refs, kindData: { prompt: prompt, tplName: t.name, targetSeconds: cyPlan2 ? tdTargetSeconds(t) : t.dur, burnSubtitle: !!(($('tdBurnSubtitle') || {}).checked), dialogue: (($('tdDesc') || {}).value || '') }, estCost: cyPlan2 ? Math.round((cyPlan2.cost + decomposeFeeEst() / c) * 100) / 100 : (est === null ? undefined : Math.round((est + decomposeFeeEst() / c) * 100) / 100), confirmed: true });
++        var r = await window.api.createTasks({ clientRequestId: newClientRequestId(), kind: 'tpl', genMode: segmentGenMode, name: '模板生视频 · ' + t.name, modelKey: m.key, duration: cyPlan2 ? tdTargetSeconds(t) : t.dur, count: c, quality: res.toLowerCase(), ratio: tratio, refImages: refs, kindData: { prompt: prompt, tplName: t.name, targetSeconds: cyPlan2 ? tdTargetSeconds(t) : t.dur, burnSubtitle: !!(($('tdBurnSubtitle') || {}).checked), dialogue: (($('tdDesc') || {}).value || '') }, estCost: cyPlan2 ? Math.round((cyPlan2.cost + decomposeFeeEst() / c) * 100) / 100 : (est === null ? undefined : Math.round((est + decomposeFeeEst() / c) * 100) / 100), confirmed: true });
+         if (!r.ok) { toast(r.error || '建任务失败'); return; }
+         var d = $('tplDialog');
+         if (d) d.close();
+@@ -5156,7 +5164,7 @@
+           videos: [{ path: editState.video, name: editState.videoName || editState.video, duration: editState.duration }],
+           refs: { role: null, scene: null, prod: editState.imgs[0] || null, prodList: editState.imgs },
+           mode: editState.duration >= 60 ? 'long' : 'short', modelKey: mk,
+-          quality: lineQuality(mk), ratio: '9:16', kind: 'r11',
++          quality: lineQuality(mk), ratio: '9:16', kind: 'r11', genMode: segmentGenMode,
+           kindData: { prompt: prompt, editMode: true },
+           estCost: lineCostYuan(mk, editState.duration), confirmed: true });
+         if (!r.ok) { toast(r.error || '建任务失败'); return; }
+@@ -5178,7 +5186,7 @@
+           videos: [{ path: extState.video, name: extState.videoName || extState.video, duration: d }],
+           refs: { role: null, scene: null, prod: extState.imgs[0] || null, prodList: extState.imgs },
+           mode: d >= 60 ? 'long' : 'short', modelKey: mk,
+-          quality: lineQuality(mk), ratio: '9:16', kind: 'r11',
++          quality: lineQuality(mk), ratio: '9:16', kind: 'r11', genMode: segmentGenMode,
+           kindData: { prompt: prompt, extendMode: true, extendSeconds: d, sourceSeconds: extState.duration },
+           estCost: lineCostYuan(mk, d), confirmed: true });
+         if (!r.ok) { toast(r.error || '建任务失败'); return; }
+@@ -5455,6 +5463,8 @@
+     renderFrameFee();
+     /* v7.7：恢复上次的 1:1 生成方式选择（主进程 settings 记住的） */
+     r11.genMode = settings.r11GenMode === 'parallel' ? 'parallel' : 'serial';
++    segmentGenMode = settings.segmentGenMode === 'parallel' ? 'parallel' : 'serial';
++    renderSegmentGenMode();
+     renderR11Settings();
+     renderEnhList();
+     renderRevStart();
+diff -ruN F:/2026-12-24-22-41-52/test1225b/asar-src/src/renderer/index.html F:/2026-12-24-22-41-52/test1225c/asar-src/src/renderer/index.html
+--- F:/2026-12-24-22-41-52/test1225b/asar-src/src/renderer/index.html	2026-12-25 18:51:01.068667400 +0800
++++ F:/2026-12-24-22-41-52/test1225c/asar-src/src/renderer/index.html	2026-12-25 19:50:19.402532200 +0800
+@@ -121,6 +121,7 @@
+ <div class="sd-result hidden" id="sdResult">
+ <div class="sd-result-h"><b>AI 编导脚本</b><span id="sdResultNote">AI 看图写的分镜脚本，台词可直接改；下方提示词也可改，点「一键出片」按当前内容提交所选模型（默认沧元 Muse Video 2.0 ¥1.80/30秒），也可带到视频生成页</span></div>
+ <textarea class="input" id="sdResultText" aria-label="生成的提示词"></textarea>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <div class="sd-result-btns">
+ <button class="btn blue big" type="button" id="sdShootBtn">一键出片 ¥1.80</button>
+ <button class="btn small" type="button" id="sdCopyBtn">复制提示词</button><button class="btn small" type="button" id="sdToGenBtn">带到视频生成页</button>
+@@ -303,6 +304,7 @@
+ <div class="field"><label>画面比例</label><div class="seg" id="genRatioSeg"><button type="button" data-gen-ratio="9:16" class="active">9:16</button><button type="button" data-gen-ratio="16:9">16:9</button></div></div>
+ <div class="field"><label for="genResSel">分辨率</label><select class="input" id="genResSel" data-res-for="gen"><option>480P</option><option selected>720P</option><option>768P</option><option>1080P</option></select><small id="genResNote"></small></div>
+ </div>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <div class="fee-box" id="genFeeBox"></div>
+ <button class="btn blue big" type="button" id="genSubmitBtn" disabled>提交生成</button>
+ <p class="cloud-note">提交后在本机开始生成，关闭窗口后仍在托盘后台继续生成（点托盘图标可重新打开），只有电脑关机/断电才会停，重启客户端后自动断点续跑；成片保存到你选的文件夹，费用以每段终态实扣为准。</p>
+@@ -386,6 +388,7 @@
+ <div class="port-line" id="prodPortLine"></div>
+ <small id="prodModelNote"></small>
+ </div>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <div class="fee-box hidden" id="prodFeeBox"></div>
+ <div class="prod-submit-bar"><button class="btn blue big" type="button" id="prodSubmitBtn" disabled>请先上传商品素材</button></div>
+ <p class="cloud-note">提交后在本机开始生成，关闭窗口后仍在托盘后台继续生成（点托盘图标可重新打开），只有电脑关机/断电才会停；成片保存到你选的文件夹。生成失败不扣费。</p>
+@@ -455,6 +458,7 @@
+ <div class="field"><label for="frameResSel">分辨率</label><select class="input" id="frameResSel" data-res-for="frame"><option>480P</option><option selected>720P</option><option>768P</option><option>1080P</option></select><small id="frameResNote"></small></div>
+ <div class="field"><label for="frameCount">数量</label><input class="input" id="frameCount" type="number" min="1" max="50" step="1" value="1"><small>默认 1 条，最多 50 条；每条都是模型重新构建，场景 / 人物 / 对白都不同，不判重。</small></div>
+ </div>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <div class="fee-box" id="frameFeeBox"></div>
+ <button class="btn blue big" type="button" id="frameSubmitBtn" disabled>提交生成</button>
+ <p class="cloud-note">提交后在本机开始生成（先按框架拆解镜头结构，再逐段生成），关闭窗口后仍在托盘后台继续生成（点托盘图标可重新打开），只有电脑关机/断电才会停，重启客户端后自动断点续跑；成片保存到你选的文件夹。生成失败不扣费。</p>
+@@ -515,6 +519,7 @@
+ <div class="chips" id="editImgChips"></div>
+ <div class="field" style="margin-top:12px"><label for="editPrompt">提示词（可手动修改，输入 @ 挂载素材）</label><textarea class="input" id="editPrompt" rows="5">严格编辑@视频1，完全保留@视频1未要求修改区域的画面细节、角色动作/运镜路径/镜头角度/卡点节奏不变。</textarea></div>
+ <div class="fee-box"><div class="fee-row"><span>费用</span><b id="editFeeText">上传视频后按线路单价计算</b></div></div>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <button class="btn blue big" type="button" id="editSubmitBtn">提交编辑</button>
+ <p class="cloud-note">提交后带参考视频真生成，任务进「视频管理」；成片为重新生成结果，非逐帧原片修改。</p>
+ </div><div class="r11-side"><div class="r11-card"><h3>说明</h3><p class="demo-note">逐帧时间轴框选、商品/角色/场景替换、对白与字幕精修。在提示词里写清改哪一段、换成什么；没写的部分按保持不变处理。</p></div></div></div></div>
+@@ -534,6 +539,7 @@
+ <label style="margin-top:10px;display:block">延长时长 <b id="extDurVal">40s</b>（支持延长 5–160s，按模型单段上限自动分段拼接）</label>
+ <input type="range" id="extDur" min="5" max="160" step="1" value="40" style="width:100%"></div>
+ <div class="fee-box"><div class="fee-row"><span>费用</span><b id="extFeeText"></b></div></div>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <button class="btn blue big" type="button" id="extSubmitBtn">提交延长</button>
+ <p class="cloud-note">延长段带原视频作参考重新生成后拼接；画质按所选线路实际输出，不冒充原片画质。</p>
+ </div><div class="r11-side"><div class="r11-card"><h3>3 步完成原片自然延长</h3><p class="demo-note">1 上传原视频 → 2 输入延长内容 → 3 调整参数提交。</p></div></div></div></div>
+@@ -601,6 +607,7 @@
+ <button type="button" class="line-field model-field" data-model-field="rev" id="revModelField"></button>
+ <div class="port-line" id="revPortLine"></div>
+ </div>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <button class="btn blue big" type="button" id="revRegenBtn">用反推结果重新生成</button>
+ <p class="cloud-note">重新生成会按上方提示词在本机提交一条「视频生成」任务，用所选模型对应平台的 key 调用（沧元/漫小白/zzai 各读各的分组 key）。</p>
+ </div>
+@@ -644,6 +651,7 @@
+ <div class="field"><label for="swapRatio">画面比例</label><select class="input" id="swapRatio"><option selected>9:16</option><option>16:9</option></select></div>
+ </div>
+ <div class="fee-box"><div class="fee-row"><span>费用</span><b id="swapFeeText">zzai 角色替换极速版 ¥0.03/秒（15秒 ¥0.45、30秒两段 ¥0.90；只换人不换产品）</b></div><div class="fee-note">15秒一段分段拼接，长视频自动分段；极速版需 zzai key，omni 需沧元 VIDEO 分组 key + zzai key 上传素材。真人脸素材可能被审核拦截，失败是否扣费以平台后台为准。</div></div>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <button class="btn blue big" type="button" id="swapSubmitBtn" disabled>提交任务</button>
+ <p class="cloud-note">提交后直接在本机调用所选线路生成，任务出现在右侧列表和「视频管理」里；成片保存到你选的文件夹。</p>
+ </div>
+@@ -863,6 +871,7 @@
+ <div class="chips" id="tdSceneImgChip"></div></div>
+ </div>
+ <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:10px 0"><input type="checkbox" id="tdBurnSubtitle"> 后期烧字幕（生成画面不烧字幕，成片后按产品描述台词烧底部字幕）</label>
++<div class="field segment-genmode-field"><label>多段生成方式</label><div class="cseg" data-segment-genmode><button type="button" data-val="serial" class="active">逐段生成（接缝好）</button><button type="button" data-val="parallel">一起生成（快）</button></div><small>单段直出不受影响；逐段带上一段尾帧接力、较慢，一起生成几段同时跑、靠状态交接保一致。选择会记住。</small></div>
+ <div class="tdm-fee" id="tdFeeBox"></div>
+ <button type="button" class="td-start" id="tdStartBtn">提交复刻</button>
+ <p style="font-size:12px;color:#8b95a5;margin:9px 0 0;line-height:1.55">点「提交复刻」后任务在本机生成，参数完整保存（模板、产品素材、商品名、国家/语言、模型、比例、分辨率、数量），成片进「视频管理」。</p>
+diff -ruN F:/2026-12-24-22-41-52/test1225b/asar-src/src/segment-prompt.js F:/2026-12-24-22-41-52/test1225c/asar-src/src/segment-prompt.js
+--- F:/2026-12-24-22-41-52/test1225b/asar-src/src/segment-prompt.js	2026-12-25 18:51:01.094599200 +0800
++++ F:/2026-12-24-22-41-52/test1225c/asar-src/src/segment-prompt.js	2026-12-25 19:50:19.427465700 +0800
+@@ -137,6 +137,20 @@
+   return out.map((arr) => arr.join('\n'));
+ }
+ 
++const PARALLEL_LOCK = '【一起生成一致性锁】本段与全片其他段同时生成：出镜人物、服装发型、商品外观包装、场景地点、光线色调、镜头风格全程同一套，以每段相同的参考图（同集合、同顺序）为准；不得换人、换装、换商品、换场景、换光线。';
++function summarizeState(text) {
++  const t = String(text || '').replace(/^[^：:]{0,24}[：:]/, '').replace(/\s+/g, ' ').trim();
++  return t.length > 90 ? t.slice(0, 90) + '…' : t;
++}
++/** 一起生成无尾帧锚点：靠段头/段尾状态交接描述对齐接缝。
++ *  prevText=上一段末尾分镜，nextText=下一段开头分镜。 */
++function parallelBoundary(i, count, prevText, nextText) {
++  const parts = [PARALLEL_LOCK];
++  if (i > 0) parts.push('段头承接：上一段结束时的状态是「' + (summarizeState(prevText) || '同一人物在同一场景中') + '」。本段第一帧必须从该状态继续，人物位置、姿势、构图、光线不变，前 0.5 秒延续上一段动作，不要重新开场、不要跳切、不要重复上一段台词。');
++  if (i < count - 1) parts.push('段尾交接：本段结束时画面停在「' + (summarizeState(nextText) || '同一人物在同一场景中') + '」的起始状态，最后 0.5 秒动作收稳、保持构图，不要切黑、不要出现片尾，下一段将从此状态继续。');
++  return parts.join('\n');
++}
++
+ function segmentHeader(i, count, win, mode) {
+   const range = fmtSec(win.start) + '–' + fmtSec(win.end) + ' 秒';
+   if (mode === 'instruction') {
+@@ -178,6 +192,13 @@
+     return wins.map((win, i) => {
+       const mine = timed.filter((b) => b.start < win.end - 0.01 && b.end > win.start + 0.01);
+       const parts = [segmentHeader(i, wins.length, win, mode)];
++      if (o.parallel) {
++        const prevBlocks = timed.filter((b) => b.end <= win.start + 0.01);
++        const nextBlocks = timed.filter((b) => b.start >= win.end - 0.01);
++        parts.push(parallelBoundary(i, wins.length,
++          prevBlocks.length ? prevBlocks[prevBlocks.length - 1].text : '',
++          nextBlocks.length ? nextBlocks[0].text : (mine.length ? mine[mine.length - 1].text : '')));
++      }
+       if (i === 0 && plainIntro.length) parts.push(plainIntro.join('\n'));
+       if (mine.length) parts.push(mine.map((b) => b.text).join('\n'));
+       else parts.push('（本段无单独分镜标注：按整体要求自然承接上一段画面与台词，只推进本段时长，不要重演其他段内容。）');
+@@ -188,7 +209,8 @@
+ 
+   if (mode === 'instruction') {
+     // 替换条款是全程指令：逐段保留条款 + 本段窗口头区分段
+-    return windows.map((win, i) => segmentHeader(i, windows.length, win, mode) + '\n' + text);
++    return windows.map((win, i) => [segmentHeader(i, windows.length, win, mode),
++      o.parallel ? parallelBoundary(i, windows.length, '', '') : '', text].filter(Boolean).join('\n'));
+   }
+ 
+   // script 无时间标注：抽全程条款，其余按比例切
+@@ -199,11 +221,13 @@
+     bodyUnits.push(...splitSentences(p));
+   }
+   if (!bodyUnits.length) {
+-    return windows.map((win, i) => segmentHeader(i, windows.length, win, mode) + '\n' + text);
++    return windows.map((win, i) => [segmentHeader(i, windows.length, win, mode),
++      o.parallel ? parallelBoundary(i, windows.length, '', '') : '', text].filter(Boolean).join('\n'));
+   }
+   const chunks = chunkByLength(ensureUnits(bodyUnits, windows.length), windows);
+-  return windows.map((win, i) => [segmentHeader(i, windows.length, win, mode), chunks[i], globalText]
+-    .filter(Boolean).join('\n'));
++  return windows.map((win, i) => [segmentHeader(i, windows.length, win, mode),
++    o.parallel ? parallelBoundary(i, windows.length, chunks[i - 1] || '', chunks[i + 1] || chunks[i]) : '',
++    chunks[i], globalText].filter(Boolean).join('\n'));
+ }
+ 
+-module.exports = { splitPromptForSegments, segmentWindows, parseBlocks };
++module.exports = { splitPromptForSegments, segmentWindows, parseBlocks, parallelBoundary, PARALLEL_LOCK };
+diff -ruN F:/2026-12-24-22-41-52/test1225b/asar-src/src/store.js F:/2026-12-24-22-41-52/test1225c/asar-src/src/store.js
+--- F:/2026-12-24-22-41-52/test1225b/asar-src/src/store.js	2026-12-25 18:51:01.100582200 +0800
++++ F:/2026-12-24-22-41-52/test1225c/asar-src/src/store.js	2026-12-25 19:50:19.433449600 +0800
+@@ -115,6 +115,8 @@
+         // v7.7：1:1 生成方式（serial 逐段生成默认 / parallel 一起生成），
+         // 用户在 1:1 页切换后记住，重启保留；与网页版开关文案/默认值一致
+         r11GenMode: 'serial',
++        // 模板/生成/商品/编导/反推/框架等多段任务生成方式，默认逐段、记住选择
++        segmentGenMode: 'serial',
+         // 旧版单沧元 key：保留兼容，启动时迁移到传统 VIDEO 分组
+         cangyuanApiKey: '',
+         // 2026-12-17：沧元两分组、漫小白两分组分别保存（一把 key 只能选一个分组）
+@@ -244,6 +246,7 @@
+     if (typeof s.quality !== 'string' || !s.quality) s.quality = '768p';
+     if (typeof s.ratio !== 'string' || !s.ratio) s.ratio = '9:16';
+     s.r11GenMode = s.r11GenMode === 'parallel' ? 'parallel' : 'serial';
++    s.segmentGenMode = s.segmentGenMode === 'parallel' ? 'parallel' : 'serial';
+     const conc = parseInt(s.cangyuanConcurrency, 10);
+     s.cangyuanConcurrency = isFinite(conc) ? Math.min(30, Math.max(1, conc)) : 10;
+     const tc = parseInt(s.taskConcurrency, 10);
