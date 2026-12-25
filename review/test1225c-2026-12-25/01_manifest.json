@@ -1,0 +1,56 @@
+{
+  "product": "AI批量复刻",
+  "version": "7.15.37",
+  "candidate": "test1225c",
+  "baseline": "test1225b",
+  "date": "2026-12-25",
+  "artifacts": {
+    "setup": {
+      "path": "D:\\AI-fuke-7.15.37-test1225c-setup.exe",
+      "bytes": 573805941,
+      "sha256": "e94c5f3e3d6bd80b554442c4b5099875c776ea0a66b6d83cb7b3a5c2782d74e4"
+    },
+    "portable": {
+      "path": "test1225c/AI-fuke-7.15.37-test1225c-portable.7z",
+      "bytes": 517711694,
+      "sha256": "6de1537c2bdac1addfbd76ac4d523bbd6e0c165c7340f52d428ec12fba8c7089"
+    },
+    "asar": {
+      "path": "test1225c/extract/resources/app.asar",
+      "bytes": 22879504,
+      "sha256": "0a304ce9a04559832a5442e757c52d0c416d78c4c28acf0a18ae85c571906f3f"
+    },
+    "baseline_asar": {
+      "path": "test1225b/extract/resources/app.asar",
+      "bytes": 22862475,
+      "sha256": "2735eaa0cd035c83f478ae53502c6690240d23034940ec969b8d300ae8a97041"
+    },
+    "source_patch": {
+      "path": "test1225c/test1225b-to-test1225c.patch",
+      "bytes": 67757,
+      "sha256": "5fdf30e126279bead8735b4fd1747f6d8c4effb10c6482fb63ff4d0d2f5f8fd4"
+    },
+    "nsis_script": {
+      "path": "test1225c/installer-test1225c.nsi",
+      "bytes": 4311,
+      "sha256": "14f906f36a2f4d1bda48bd973b2a3e089225c36ddc1f1485f854988b316d2590"
+    }
+  },
+  "install": {
+    "directory": "D:\\AI批量复刻-7.15.37-test1225c-ok",
+    "file_count": 1167,
+    "installed_asar_sha256": "0a304ce9a04559832a5442e757c52d0c416d78c4c28acf0a18ae85c571906f3f",
+    "exit_code": 0,
+    "desktop_shortcut": "F:\\桌面\\AI批量复刻.lnk"
+  },
+  "acceptance": {
+    "volume_sha_match": true,
+    "merged_sha_match": true,
+    "segment_mode_selectors": "9/9",
+    "tail_frame_sha_match": true,
+    "parallel_state_lock": true,
+    "single_segment_direct_copy_sha_match": true,
+    "manxiaobai_no_proxy": true,
+    "legacy_cangyuan_happywan_removed": true
+  }
+}
